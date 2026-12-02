@@ -828,6 +828,56 @@ bool plat_exe_path(char *buf, size_t size) {
     return n > 0 && n < size;
 }
 
+static bool guild_logo_path(char *out, size_t size, const char *name) {
+    wchar_t exe[1024];
+    DWORD n = GetModuleFileNameW(NULL, exe, sizeof exe / sizeof *exe);
+    if (!n || n >= sizeof exe / sizeof *exe) return false;
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (!slash) return false;
+    slash[1] = 0;
+    int len = WideCharToMultiByte(CP_UTF8, 0, exe, -1, out, (int)size, NULL, NULL);
+    if (!len || (size_t)len + strlen(name) > size) return false;
+    memcpy(out + len - 1, name, strlen(name) + 1);
+    return true;
+}
+
+static bool guild_logo_folder(char *out, size_t size) {
+    const char *test = getenv("LUMIOSE_TEST_NETWORK") ? getenv("LUMIOSE_TEST_LOGO_DIR") : NULL;
+    if (test && *test) {
+        if (strlen(test) >= size) return false;
+        memcpy(out, test, strlen(test) + 1);
+    } else if (!guild_logo_path(out, size, "logo")) {
+        return false;
+    }
+    wchar_t dir[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, out, -1, dir, sizeof dir / sizeof *dir)) return false;
+    if (CreateDirectoryW(dir, NULL)) return true;
+    DWORD attributes = GetFileAttributesW(dir);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+void plat_guild_logo_init(void) {
+    char dir[2048];
+    guild_logo_folder(dir, sizeof dir);
+}
+
+// [Matroskin] Bound the worker lifetime so the guest file request cannot wait indefinitely on decoding.
+bool plat_guild_logo_prepare(const char *output) {
+    char dir[2048], tool[2048];
+    if (!guild_logo_folder(dir, sizeof dir) || !guild_logo_path(tool, sizeof tool, "guild-logo-import.exe")) return false;
+    const char *args[] = {tool, dir, output, NULL};
+    PlatProc worker = plat_spawn(args, NULL, false);
+    if (!worker) return false;
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        int code = plat_proc_wait(worker, false);
+        if (code >= 0) return code == 0;
+        Sleep(10);
+    } while (GetTickCount64() < deadline);
+    plat_proc_kill(worker);
+    return false;
+}
+
 // RtlGetVersion: the real version (GetVersionEx answers what the manifest declares). Build 22000+ is Windows 11.
 void plat_os_name(char *buf, size_t size) {
     typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);

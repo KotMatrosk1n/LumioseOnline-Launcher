@@ -27,7 +27,8 @@ class ItemAssetsTest(unittest.TestCase):
             root = Path(t); game = root/'game'; game.mkdir(); source=game/'romfs.bin'; source.write_bytes(b'game')
             dest=root/'cache'; dest.mkdir(); (dest/'item_0004.png').write_bytes(b'local')
             internal=root/'zaprompts'/'_internal'; internal.mkdir(parents=True); (internal/('ooz.dll' if items.os.name=='nt' else 'libooz.so')).touch()
-            st=source.stat(); (dest/'.items-made').write_text(f'{st.st_size}:{st.st_mtime_ns}:1')
+            st=source.stat(); (dest/'.items-made').write_text(f'{st.st_size}:{st.st_mtime_ns}:2')
+            (dest/'.item-aliases').write_text('')
             with patch.object(items.ctypes, 'CDLL', side_effect=AssertionError('cache should be used')):
                 self.assertTrue(items.prepare(root, game, dest))
 

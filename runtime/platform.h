@@ -104,6 +104,8 @@ int plat_rename(const char *from, const char *to);
 // dir is synced by OneDrive (Windows: under a OneDrive folder, or a cloud file); false on other systems
 bool plat_onedrive_synced(const char *dir);
 #ifdef _WIN32
+void plat_guild_logo_init(void);
+bool plat_guild_logo_prepare(const char *output);
 #define PLAT_EXE_SUFFIX ".exe"
 #define PLAT_VENV_PYTHON "venv/Scripts/python.exe"  // relative to the venv's parent
 #else

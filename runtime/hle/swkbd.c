@@ -9,18 +9,27 @@
 #include "../hle.h"
 #include "../input_bind.h"
 #include "../ui/lumiose_chat_layout.h"
+#include "../ui/swkbd_prompt.h"
 
-int menu_keyboard_run(const char *initial, int max_len, char *out, int cap, int field);  // runtime/ui/menu.mm
+int menu_keyboard_run(const char *initial, int max_len, char *out, int cap, int field, const char *prompt);  // runtime/ui/menu.mm
 
 // Lumiose reports when its windows open and close through the guest debug service.
 // If a future mod stops reporting these markers, use the ordinary keyboard dialog.
 static int lumiose_window;
-static int lumiose_header;
+static _Thread_local int lumiose_header;
+static _Thread_local char lumiose_prompt[SWKBD_PROMPT_CAP];
 static unsigned lumiose_scroll_windows;
+enum { LUMIOSE_MARKET_WINDOW = 1, LUMIOSE_SOCIAL_WINDOW = 512, LUMIOSE_DAILY_WINDOW = 1024 };
 static int lumiose_last_tap_y = -1;
 static int lumiose_mail_row = -1;
 extern const char *g_save_dir;
 int lumiose_scroll_menu_open(void) { return __atomic_load_n(&lumiose_scroll_windows, __ATOMIC_ACQUIRE) != 0; }
+int lumiose_market_menu_open(void) {
+    return (__atomic_load_n(&lumiose_scroll_windows, __ATOMIC_ACQUIRE) & LUMIOSE_MARKET_WINDOW) != 0;
+}
+int lumiose_social_menu_open(void) {
+    return (__atomic_load_n(&lumiose_scroll_windows, __ATOMIC_ACQUIRE) & (LUMIOSE_SOCIAL_WINDOW | LUMIOSE_DAILY_WINDOW)) != 0;
+}
 void lumiose_keyboard_note_buttons(uint64_t pressed) {
     if (!(__atomic_load_n(&lumiose_scroll_windows, __ATOMIC_ACQUIRE) & 2)) return;
     if (pressed & ((1ull << BIND_L) | (1ull << BIND_R))) {
@@ -62,14 +71,15 @@ int lumiose_market_page_direction(int wheel_up) {
 }
 RT_ON_RESET(lumiose_keyboard_reset) {
     __atomic_store_n(&lumiose_window, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&lumiose_header, 0, __ATOMIC_RELEASE);
+    lumiose_header = 0;
+    lumiose_prompt[0] = '\0';
     __atomic_store_n(&lumiose_scroll_windows, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&lumiose_last_tap_y, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&lumiose_mail_row, -1, __ATOMIC_RELEASE);
 }
 void lumiose_keyboard_debug(const char *s, size_t n) {
     static const struct { const char *line; int window; unsigned bit; bool open; } markers[] = {
-        {"[ui] market opened", 2, 1, true}, {"[ui] market closed", 0, 1, false},
+        {"[ui] market opened", 2, LUMIOSE_MARKET_WINDOW, true}, {"[ui] market closed", 0, LUMIOSE_MARKET_WINDOW, false},
         {"[ui] mailbox opened", 3, 2, true}, {"[ui] mailbox closed", 0, 2, false},
         {"[ui] friends window opened", -1, 4, true}, {"[ui] friends window closed", -1, 4, false},
         {"[ui] player list opened", -1, 8, true}, {"[ui] player list closed", -1, 8, false},
@@ -77,7 +87,12 @@ void lumiose_keyboard_debug(const char *s, size_t n) {
         {"[ui] pokedex meters opened", -1, 32, true}, {"[ui] pokedex meters closed", -1, 32, false},
         {"[ui] menu opened", -1, 64, true}, {"[ui] menu closed", -1, 64, false},
         {"[ui] voice chat window opened", -1, 128, true}, {"[ui] voice chat window closed", -1, 128, false},
-        {"[ui] god mode window opened", -1, 256, true}, {"[ui] god mode window closed", -1, 256, false}
+        {"[ui] god mode window opened", -1, 256, true}, {"[ui] god mode window closed", -1, 256, false},
+        {"[ui] social hub opened", -1, LUMIOSE_SOCIAL_WINDOW, true},
+        /* A Progress child still owns Escape while the parent is suspended. */
+        {"[ui] social hub closed", -1, LUMIOSE_SOCIAL_WINDOW, false},
+        {"[ui] daily login opened", -1, LUMIOSE_DAILY_WINDOW, true},
+        {"[ui] daily login closed", -1, LUMIOSE_DAILY_WINDOW, false}
     };
     for (unsigned i = 0; i < sizeof markers / sizeof markers[0]; i++) {
         size_t len = strlen(markers[i].line);
@@ -115,9 +130,11 @@ void lumiose_keyboard_debug(const char *s, size_t n) {
     static const char chat[] = "[ui] swkbd: arg set (header 'Chat',";
     static const char window[] = "[ui] swkbd: arg set (header 'window',";
     if (n >= sizeof chat - 1 && !memcmp(s, chat, sizeof chat - 1))
-        __atomic_store_n(&lumiose_header, 1, __ATOMIC_RELEASE);
+        lumiose_header = 1;
     else if (n >= sizeof window - 1 && !memcmp(s, window, sizeof window - 1))
-        __atomic_store_n(&lumiose_header, 2, __ATOMIC_RELEASE);
+        lumiose_header = 2;
+    else
+        swkbd_read_prompt(s, n, lumiose_prompt);
 }
 
 // nn::swkbd::ShowKeyboard(nn::swkbd::String *out, const nn::swkbd::ShowKeyboardArg &arg) -> nn::Result
@@ -157,7 +174,11 @@ HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swk
                         c->x[30] < g_modules[2].base + g_modules[2].text_size && max_len <= 0;
     bool utf8 = *(const uint8_t *)(uintptr_t)(arg + 0x3bd) != 0;
     int field = 0;
-    int header = mod_keyboard ? __atomic_exchange_n(&lumiose_header, 0, __ATOMIC_ACQ_REL) : 0;
+    int header = mod_keyboard ? lumiose_header : 0;
+    char prompt[SWKBD_PROMPT_CAP];
+    memcpy(prompt, lumiose_prompt, sizeof prompt);
+    lumiose_header = 0;
+    lumiose_prompt[0] = '\0';
     if (header == 1) field = 1;
     else if (header == 2) {
         field = __atomic_load_n(&lumiose_window, __ATOMIC_ACQUIRE);
@@ -191,7 +212,7 @@ HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swk
             *(const uint32_t *)(uintptr_t)arg, *(const uint32_t *)(uintptr_t)(arg + 0x3b8));
     }
     char text[1024];
-    int ok = menu_keyboard_run(initial, max_len, text, sizeof text, field);
+    int ok = menu_keyboard_run(initial, max_len, text, sizeof text, field, mod_keyboard ? prompt : NULL);
     if (!ok) {
         LOG("[swkbd] %s entry cancelled\n", mod_keyboard ? "Lumiose" : "name");
         c->x[0] = 0x29f;  // [Matroskin] nn::swkbd::ShowKeyboard returns this result on applet cancellation.

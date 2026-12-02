@@ -20,6 +20,7 @@
 #include "osk.h"
 #include "pad_nav.h"
 #include "lumiose_chat_layout.h"
+#include "swkbd_prompt.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -160,6 +161,7 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
 static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[1024];
+static char g_kbd_prompt[SWKBD_PROMPT_CAP];
 static int g_kbd_max = 8;
 static std::atomic<bool> g_kbd_chat{false};
 static std::atomic<int> g_kbd_field{0};  // 1 chat, 2 market, 3 mail message, 4 mail money
@@ -178,7 +180,7 @@ extern "C" __attribute__((weak)) bool devtools_typing(void);  // (a text field o
 static bool dt_open() { return devtools_open && devtools_open(); }
 // The game gets no keys / buttons: the menu, the name entry, or typing in DevTools (its IDE layout leaves the game
 // playable in its box otherwise)
-static bool capturing() { return g_open.load() || g_kbd.load() == 1 || (dt_open() && devtools_typing && devtools_typing()); }
+static bool capturing() { return g_open.load() || g_kbd.load() == 1 || lumiose_chat_native_pad_active() || (dt_open() && devtools_typing && devtools_typing()); }
 // The game's name limit counts characters as the console's keyboard does, in UTF-16 units (a character past U+FFFF
 // takes two); the text is UTF-8. Cuts s after max_units of them, only between characters (a character left incomplete
 // - a cut inside it, or bytes that are no character - goes too, with the rest), and returns how many units are left.
@@ -200,8 +202,14 @@ static int kbd_cut(char *s, int max_units) {
 // The game gets no input while this is true (runtime/hle/input.c): menu or name entry up.
 extern "C" bool menu_input_captured(void) { return capturing(); }
 // The cursor is needed on screen (runtime/hle/input.c: the mouse camera lets it go): those, and DevTools' panels
-extern "C" bool menu_cursor_needed(void) { return capturing() || dt_open(); }
+extern "C" bool menu_cursor_needed(void) { LumioseChatSnapshot s; return capturing() || dt_open() || (lumiose_chat_bridge_snapshot(&s) && (s.state&LUMIOSE_CHAT_FOCUSED)); }
 
+// \\\Matroskin///:
+static bool chat_pointer(float x,float y,float wheel,bool click) {
+    if(g_game_view_w<=0 || g_game_view_h<=0)return false;
+    return lumiose_chat_native_pointer((x*g_pixel_density-g_game_view_x)*1920/g_game_view_w,
+        (y*g_pixel_density-g_game_view_y)*1080/g_game_view_h,wheel,click);
+}
 bool menu_handle_event(const SDL_Event *e) {
     static bool back_down, start_down;
     if(!capturing()&&input_title_key_event(e))return true;
@@ -294,6 +302,7 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION:
+        if(!capturing()&&!dt_open())chat_pointer(e->motion.x,e->motion.y,0,false);
         if (!capturing() && !dt_open()) return false;  // (DevTools: its panels, and the game below)
         { QEvent q = {}; q.kind = QEvent::MOUSE_POS; q.x = e->motion.x * g_pixel_density; q.y = e->motion.y * g_pixel_density; push(q); }
         return capturing();  // (DevTools only: the game gets it too)
@@ -301,12 +310,18 @@ bool menu_handle_event(const SDL_Event *e) {
         if (!capturing() && e->button.button == SDL_BUTTON_LEFT) {
             static bool native_click;
             if (e->type == SDL_EVENT_MOUSE_BUTTON_UP && native_click) { native_click = false; return true; }
+            LumioseChatSnapshot live;
+            if(lumiose_chat_bridge_snapshot(&live) && live.version>=4 && (live.state&LUMIOSE_CHAT_SHOWN) &&
+                !(live.state&LUMIOSE_CHAT_OTHER_WINDOW)) {
+                if(e->type==SDL_EVENT_MOUSE_BUTTON_DOWN && chat_pointer(e->button.x,e->button.y,0,true)) { native_click=true;return true; }
+                return false;
+            }
             if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && g_game_view_h > 0) {
                 LumioseChatScale cs = lumiose_chat_scale_read(g_save_dir);
                 float h = g_game_view_h / 1080.0f * cs.ui;
                 float x = e->button.x * g_pixel_density, y = e->button.y * g_pixel_density;
                 LumioseChatSnapshot bridge;
-                if (lumiose_chat_bridge_snapshot(&bridge) && bridge.version == 2 &&
+                if (lumiose_chat_bridge_snapshot(&bridge) && bridge.version >= 2 &&
                     (bridge.state & LUMIOSE_CHAT_OTHER_WINDOW)) {
                     float cx = g_game_view_x + g_game_view_w * 0.5f, cy = g_game_view_y + g_game_view_h * 0.5f;
                     unsigned field_id = 0;
@@ -346,6 +361,10 @@ bool menu_handle_event(const SDL_Event *e) {
         }
         return capturing();
     case SDL_EVENT_MOUSE_WHEEL:
+        if(!capturing() && !dt_open()) {
+            float x,y; SDL_GetMouseState(&x,&y);
+            if(chat_pointer(x,y,e->wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-e->wheel.y:e->wheel.y,false))return true;
+        }
         if (!capturing() && !dt_open()) return false;  // (DevTools: its panels, and the game below)
         { QEvent q = {}; q.kind = QEvent::WHEEL; q.x = e->wheel.x; q.y = e->wheel.y; push(q); }
         return capturing();
@@ -1255,6 +1274,23 @@ RT_ON_RESET(menu_reset) {
     pthread_mutex_unlock(&q_lock);
 }
 
+int osk_chat_keys(char*,size_t,int,bool,float,ImFont*,bool,PadLayout);
+// [Matroskin] Draw the controller keys over the live UI and return edits through the native composer mailbox.
+static void live_chat_keyboard_draw(ImGuiIO &io,float scale) {
+    char text[121];
+    if(!lumiose_chat_native_pad_copy(text))return;
+    static uint32_t seen=0;
+    const uint32_t generation=lumiose_chat_native_pad_generation();
+    const bool appearing=seen!=generation; seen=generation;
+    char before[121]; memcpy(before,text,121);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x*0.5f,io.DisplaySize.y*0.45f),ImGuiCond_Always,ImVec2(0.5f,0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0,0),ImVec2(io.DisplaySize.x*0.96f,io.DisplaySize.y*0.9f));
+    ImGui::Begin("Chat keyboard",nullptr,ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoCollapse);
+    const float fit=fminf(scale,io.DisplaySize.x/900.0f);
+    const int result=osk_chat_keys(text,sizeof(text),120,appearing,fit,g_font_big,true,PadLayout::Game);
+    if(result || strcmp(before,text))lumiose_chat_native_pad_change(text,result);
+    ImGui::End();
+}
 static void keyboard_draw(ImGuiIO &io, float scale) {
     if (g_kbd_chat.load()) {
         // The mod lays out its chat at the lower left of a 1920x1080 HUD.
@@ -1332,8 +1368,7 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PushFont(g_font_big);
-    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", g_kbd_chat.load() ?
-                       TR("Type a chat message", "Digite uma mensagem") : TR("Enter your name", "Digite seu nome"));
+    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", g_kbd_prompt);
     ImGui::PopFont();
     static unsigned drawn_sequence;
     static bool was_pad;
@@ -1362,10 +1397,13 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
 
 // Game thread (runtime/hle/swkbd.c): show the dialog, re-present the last frame until it's answered.
 // Returns 1 confirmed (out = text, UTF-8), 0 cancelled.
-extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, int cap, int field) {
+extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, int cap, int field, const char *prompt) {
     extern void backend_represent(void);
     snprintf(g_kbd_text, sizeof g_kbd_text, "%s", initial ? initial : "");
     g_kbd_max = max_len > 0 && max_len < (int)sizeof g_kbd_text / 4 ? max_len : 8;
+    snprintf(g_kbd_prompt, sizeof g_kbd_prompt, "%s",
+             swkbd_prompt_or_default(prompt, TR("Enter text", "Digite o texto"),
+                                     TR("Enter your name", "Digite seu nome")));
     g_kbd_field = field;
     g_kbd_chat = field != 0;
     g_kbd_sequence.fetch_add(1);
@@ -1640,7 +1678,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool trk = !open && tracker_overlay_wanted();
     bool trkd = !open && tracker_dungeon_wanted();
     bool chaos = !open && chaos_overlay_wanted();
-    bool kbd = g_kbd.load() == 1;
+    bool kbd = g_kbd.load() == 1 || lumiose_chat_native_pad_active();
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     if (devtools_frame) devtools_frame();  // (every presented frame: its time)
     bool dt = dt_open();
@@ -1855,7 +1893,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
-    if (kbd) keyboard_draw(io, scale);
+    if (g_kbd.load()==1) keyboard_draw(io, scale);
+    if (lumiose_chat_native_pad_active()) live_chat_keyboard_draw(io,scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
 #ifdef __APPLE__

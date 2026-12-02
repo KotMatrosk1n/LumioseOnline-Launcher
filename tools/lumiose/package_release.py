@@ -59,6 +59,12 @@ def main():
         raise RuntimeError('Rebuild the current prompt helper and pass --zaprompts')
     for n in ('lasrecomp.exe', 'Lumiose Online.exe', 'lasrecomp.dll.a'):
         copy_file(build / n, out / n)
+    # [Matroskin] Build the logo worker beside the launcher because the runtime resolves it from the executable directory.
+    subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+         '-File', str(ROOT / 'tools/lumiose/build_guild_logo_import.ps1'),
+         '-Output', str(out / 'guild-logo-import.exe')],
+        check=True, timeout=60)
     copy_file(build / 'lasrecomp.dll.a', out / 'build/lasrecomp.dll.a')
     for n in DLLS: copy_file(a.support / n, out / n)
     for n in ('LICENSE', 'README.md', 'Baloo2-SemiBold.ttf', 'Baloo2-OFL.txt', 'AMD-FSR-LICENSE.md'):

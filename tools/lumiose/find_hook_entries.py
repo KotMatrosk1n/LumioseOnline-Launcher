@@ -9,6 +9,22 @@ root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / 'tools'))
 from nso import Nso
 
+
+def direct_branch_target(word, pc):
+    if word & 0x7c000000 == 0x14000000:  # B / BL
+        shift, bits = 0, 26
+    elif (word & 0xff000010 == 0x54000000 or  # B.cond
+          word & 0x7e000000 == 0x34000000):  # CBZ / CBNZ
+        shift, bits = 5, 19
+    elif word & 0x7e000000 == 0x36000000:  # TBZ / TBNZ
+        shift, bits = 5, 14
+    else:
+        return None
+    sign = 1 << (bits - 1)
+    displacement = (word >> shift) & ((sign << 1) - 1)
+    return pc + ((displacement ^ sign) - sign) * 4
+
+
 scratch = Path(os.environ['LUMIOSE_SCRATCH'])
 exefs = Path(os.environ.get('LUMIOSE_GAME_ROOT', scratch / 'extracted')) / 'exefs'
 patched = Path(os.environ.get('LUMIOSE_PATCHED_DIR', scratch / 'patched')) / 'exefs'
@@ -51,6 +67,8 @@ ui_targets, ui_tables = discover_byte_switches(mod.image, 0x7006200000, mod.text
 entries['lumiose'].update(ui_targets)
 print('Validated byte switch tables:', ui_tables, flush=True)
 
+mod_base = modules[2][1]
+mod_start, mod_size = mod.text
 for name, base, old, new in modules:
     start, size = old.text
     for off in range(start, start + size - 3, 4):
@@ -67,10 +85,15 @@ for name, base, old, new in modules:
             entries[name].add(off + 4)
         if word & 0x7c000000 != 0x14000000:
             continue
-        imm = word & 0x03ffffff
-        if imm & 0x02000000:
-            imm -= 0x04000000
-        target = base + off + imm * 4
+        pc = base + off
+        target = direct_branch_target(word, pc)
+        if (name != 'lumiose' and word & 0xfc000000 == 0x14000000 and
+                mod_base + mod_start <= target < mod_base + mod_start + mod_size):
+            # [Matroskin] Inline hooks replay a displaced conditional branch from a mod trampoline.
+            # Register the taken edge as well as the fallthrough in the host dispatch table.
+            original = direct_branch_target(struct.unpack('<I', before)[0], pc)
+            if original is not None and base + start <= original < base + start + size:
+                entries[name].add(original - base)
         for target_name, target_base, target_old, _ in modules:
             lo, length = target_old.text
             if target_base + lo <= target < target_base + lo + length:

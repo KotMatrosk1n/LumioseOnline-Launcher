@@ -88,7 +88,7 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
     return r;
 }
 
-int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first, PadLayout layout) {
+static int osk_keys_impl(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first, PadLayout layout,bool preview) {
     static bool upper = true;
     if (appearing) upper = upper_first;
     ImGuiIO &io = ImGui::GetIO();
@@ -112,9 +112,7 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) r = 1;
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, ImGuiInputFlags_Repeat, own)) del();
 
-    ImGui::PushFont(big);
-    ImGui::Text("%s_", text);
-    ImGui::PopFont();
+    if(preview) { ImGui::PushFont(big); ImGui::Text("%s_", text); ImGui::PopFont(); }
     static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
     static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
     const char **rows = upper ? rows_u : rows_l;
@@ -144,6 +142,13 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     return r;
 }
 
+int osk_keys(char *t,size_t n,int max,bool appearing,float scale,ImFont *font,bool upper,PadLayout layout) {
+    return osk_keys_impl(t,n,max,appearing,scale,font,upper,layout,true);
+}
+// [Matroskin] Chat draws the current draft in its composer and shares the keyboard grid.
+int osk_chat_keys(char *t,size_t n,int max,bool appearing,float scale,ImFont *font,bool upper,PadLayout layout) {
+    return osk_keys_impl(t,n,max,appearing,scale,font,upper,layout,false);
+}
 // close it (and give the keyboard back to ImGui's navigation)
 static void finish(int result) {
     if (result > 0 && s.buf && s.size) {
