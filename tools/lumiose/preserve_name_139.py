@@ -1,8 +1,8 @@
 from pathlib import Path
 import os
 root=Path(os.environ['LUMIOSE_SCRATCH'])/'generated/lumiose'
-p=next(x for x in root.glob('lumiose_*.c') if 'void f_7006237cb0(Cpu *c) {' in x.read_text())
-s=p.read_text()
+p=next(x for x in root.glob('lumiose_*.c') if 'void f_7006237cb0(Cpu *c) {' in x.read_text(encoding='utf-8'))
+s=p.read_text(encoding='utf-8')
 a=s.index('void f_7006237cb0(Cpu *c) {')
 b=s.index('\nvoid f_7006237f50(Cpu *c) {',a)
 part=s[a:b]
@@ -31,11 +31,11 @@ part=s[a:b]
 old='    c->x[3] = (uint64_t)(0x700634d000ull);\n    c->x[3] = (uint64_t)(c->x[3] + 0xc18ull);'
 new='    c->x[3] = (uint64_t)(0x70068088d8ull);  // current trainer name'
 if part.count(old)!=1: raise SystemExit('Expected initial name getter not found')
-p.write_text(s[:a]+part.replace(old,new)+s[b:])
-p=next(x for x in root.glob('lumiose_*.c') if 'c->x[30] = 0x700622ad4cull; f_7006237500(c);' in x.read_text())
-s=p.read_text()
+p.write_text(s[:a]+part.replace(old,new)+s[b:], encoding='utf-8')
+p=next(x for x in root.glob('lumiose_*.c') if 'c->x[30] = 0x700622ad4cull; f_7006237500(c);' in x.read_text(encoding='utf-8'))
+s=p.read_text(encoding='utf-8')
 old='    c->x[30] = 0x700622ad4cull; f_7006237500(c);'
 new=old+'\n    { extern void lumiose_mark_trainer_ready(void); lumiose_mark_trainer_ready(); }'
 if s.count(old)!=1: raise SystemExit('Expected trainer-name update call not found')
-p.write_text(s.replace(old,new))
+p.write_text(s.replace(old,new), encoding='utf-8')
 print('Preserved the loaded trainer name during network initialization')

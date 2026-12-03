@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -180,11 +181,15 @@ class UpdateTests(unittest.TestCase):
             staged.write_bytes(self.download.read_bytes())
             (work / 'prepared.json').write_text(json.dumps({'build_id': 'b' * 40, 'version': [1, 3, 8, 0]}))
             return type('Result', (), {'returncode': 0})()
+        # 11-26 C1: a card mod that is not newer is not an error. The active mod keeps running, and only the
+        # candidate's hash is recorded so the same bytes are not prepared again on every start.
         with patch.object(launcher.subprocess, 'run', side_effect=prepare), patch.object(launcher.subprocess, 'Popen') as launch:
-            with self.assertRaisesRegex(RuntimeError, 'not newer'):
-                launcher.launch(self.config)
-            launch.assert_not_called()
-            self.assertEqual(json.loads(self.state.read_text()), self.initial)
+            launcher.launch(self.config)
+            launch.assert_called_once()
+            after = json.loads(self.state.read_text())
+            self.assertEqual(after['download_hash'], hashlib.sha256(self.download.read_bytes()).hexdigest())
+            self.assertEqual({k: v for k, v in after.items() if k != 'download_hash'},
+                             {k: v for k, v in self.initial.items() if k != 'download_hash'})
 
 
 if __name__ == '__main__': unittest.main()

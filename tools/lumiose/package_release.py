@@ -23,6 +23,12 @@ APPROVED_BUNDLED_MODS = {
             'ea3373963a6032742895e9d15128388a67df2ac1000000000000000000000000',
         'ccf73f151ec203f39cb0f2e49828d046aa699d83273b3c7edb4e9a5f2a3b5786':
             '0124d3f6a48e67fefaa3ab4145bf24c26c42c3ff000000000000000000000000',
+        # 11-26: 1.5.9 build 10 (unified update dry build), Eden subsdk9, sha256 b3ac92e4...; build id a91226fb...
+        'b3ac92e42ecba18cff8d7dbc67aa399ee88a375543a8fbb7c449e8d8a9ec0634':
+            'a91226fb954291c508876532e810b660dd26dea7000000000000000000000000',
+        # 11-26: 1.5.9 build 10 launcher release (release/1.5.9r10l, U3 ReadOnce build), Eden subsdk9, sha256 450305e8...
+        '450305e892789cf2294505efefbaeef0ad34cee8fca3c4a51974eb694277e353':
+            '0732d8e8cec80a2cbc29acfcbb83d271c8d239dd000000000000000000000000',
     },
 }
 

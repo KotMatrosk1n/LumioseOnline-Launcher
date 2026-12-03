@@ -1,4 +1,4 @@
-# Lumiose Online for ZA Recomp â€” v0.1.38 (Windows)
+# Lumiose Online for ZA Recomp â€” v0.1.38.5 (Windows)
 
 ## Title screen crash fix
 

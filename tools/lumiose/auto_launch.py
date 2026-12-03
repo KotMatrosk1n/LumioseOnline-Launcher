@@ -13,6 +13,10 @@ import update_compat
 ROOT = Path(__file__).resolve().parents[2]
 
 
+
+class StaleCandidate(RuntimeError):
+    pass
+
 def digest(path):
     if not path.is_file(): return None
     h = hashlib.sha256()
@@ -94,72 +98,79 @@ def launch(config_path, prepare_only=False):
             raise RuntimeError('The active mod failed verification')
         candidate = active_module
         current_hash = digest(candidate)
-    if downloaded or refresh:
-        print('Refreshing Lumiose compatibility...' if refresh else
-              'A Lumiose update was downloaded. Preparing it for ZA Recomp...', flush=True)
-        # Keep all generated files outside the active installation until verified.
-        work_root = mod_dir / 'update-work'
-        work_root.mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix='prepare-', dir=work_root))
-        info = update_compat.read_candidate(candidate)
-        if info['download_sha256'] != current_hash:
-            raise RuntimeError('The download changed before compatibility preparation')
-        profile_path = update_compat.sidecar(candidate, info, active=active_dir if refresh else None)
-        cmd = [sys.executable, str(ROOT / 'tools' / 'lumiose' / 'auto_prepare.py'),
-               '--candidate', str(candidate), '--reference', cfg['reference'],
-               '--game', str(game), '--vanilla', cfg['vanilla'], '--exe', str(install / EXECUTABLE),
-               '--zig', cfg['zig'], '--cache', cfg['cache'], '--work', str(work)]
-        if profile_path is not None:
-            cmd += ['--compatibility-profile', str(profile_path)]
-        if subprocess.run(cmd, cwd=ROOT).returncode:
-            raise RuntimeError(f'The update could not be prepared. Details are in {work}')
-        if digest(candidate) != current_hash:
-            raise RuntimeError('The download changed while being prepared; please start the launcher again')
-        if digest(work / 'input' / 'exefs' / 'subsdk9') != info['base_sha256']:
-            raise RuntimeError('The downloaded file changed while it was being copied')
-        result = json.loads((work / 'prepared.json').read_text())
-        compatibility = update_compat.validate_prepared(work, result, candidate, current_hash, info, profile_path)
-        build_id = result['build_id']
-        if len(build_id) not in (40, 64) or any(c not in '0123456789abcdef' for c in build_id):
-            raise RuntimeError('The prepared update has an invalid build ID')
-        version = result.get('version')
-        if (not isinstance(version, list) or len(version) != 4 or
-                any(not isinstance(x, int) or x < 0 for x in version)):
-            raise RuntimeError('The prepared update has an invalid version')
-        # auto_prepare and staged/candidate hashes were verified above.
-        if not prepared_mod_transition_allowed(version, state, refresh=refresh, downloaded=downloaded,
-                                               candidate=candidate, build_id=build_id, current_hash=current_hash, compatibility=compatibility):
-            raise RuntimeError('The downloaded mod is not newer than the active version')
-        versions = mod_dir / 'versions'
-        versions.mkdir(exist_ok=True)
-        suffix = ('-volatile2' if linux_refresh else '-switch1') if refresh and not game_rebuild else ''
-        if game_rebuild:
-            suffix += '-game-' + digest(id_file)[:12]
-        name = build_id + '-' + current_hash[:16] + suffix
-        target = versions / name
-        files = ((work / 'input' / 'exefs' / 'subsdk9', 'subsdk9'),
-                 (work / MODULE_LIBRARY, MODULE_LIBRARY), (work / GAME_LIBRARY, GAME_LIBRARY),
-                 (id_file, GAME_LIBRARY + '.id'))
-        if compatibility is not None:
-            files += compatibility.files
-        if target.exists():
-            if any(digest(src) != digest(target / dst) for src, dst in files):
-                raise RuntimeError('A different prepared version already exists; update was not activated')
-        else:
-            stage = Path(tempfile.mkdtemp(prefix=name + '-', dir=versions))
-            for src, dst in files:
-                shutil.copy2(src, stage / dst)
-                if digest(src) != digest(stage / dst): raise RuntimeError('An update file failed verification')
-            os.replace(stage, target)
-        state = {'download_hash': baseline if refresh else current_hash, 'build_id': build_id, 'version': version, 'version_dir': name,
-                 'compat_revision': 1 if WINDOWS else 2,
-                 'active_hashes': {dst: digest(target / dst) for _, dst in files}}
-        # The pointer is the only active-state change, after all three files exist.
-        write_state(state_path, state)
-        # This directory was created solely for this preparation attempt.
-        try: shutil.rmtree(work)
-        except OSError: pass  # A leftover build cache is safe to remove later.
-        print('Lumiose update prepared and applied.', flush=True)
+    try:
+        if downloaded or refresh:
+            print('Refreshing Lumiose compatibility...' if refresh else
+                  'A Lumiose update was downloaded. Preparing it for ZA Recomp...', flush=True)
+            # Keep all generated files outside the active installation until verified.
+            work_root = mod_dir / 'update-work'
+            work_root.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(prefix='prepare-', dir=work_root))
+            info = update_compat.read_candidate(candidate)
+            if info['download_sha256'] != current_hash:
+                raise RuntimeError('The download changed before compatibility preparation')
+            profile_path = update_compat.sidecar(candidate, info, active=active_dir if refresh else None)
+            cmd = [sys.executable, str(ROOT / 'tools' / 'lumiose' / 'auto_prepare.py'),
+                   '--candidate', str(candidate), '--reference', cfg['reference'],
+                   '--game', str(game), '--vanilla', cfg['vanilla'], '--exe', str(install / EXECUTABLE),
+                   '--zig', cfg['zig'], '--cache', cfg['cache'], '--work', str(work)]
+            if profile_path is not None:
+                cmd += ['--compatibility-profile', str(profile_path)]
+            if subprocess.run(cmd, cwd=ROOT).returncode:
+                raise RuntimeError(f'The update could not be prepared. Details are in {work}')
+            if digest(candidate) != current_hash:
+                raise RuntimeError('The download changed while being prepared; please start the launcher again')
+            if digest(work / 'input' / 'exefs' / 'subsdk9') != info['base_sha256']:
+                raise RuntimeError('The downloaded file changed while it was being copied')
+            result = json.loads((work / 'prepared.json').read_text())
+            compatibility = update_compat.validate_prepared(work, result, candidate, current_hash, info, profile_path)
+            build_id = result['build_id']
+            if len(build_id) not in (40, 64) or any(c not in '0123456789abcdef' for c in build_id):
+                raise RuntimeError('The prepared update has an invalid build ID')
+            version = result.get('version')
+            if (not isinstance(version, list) or len(version) != 4 or
+                    any(not isinstance(x, int) or x < 0 for x in version)):
+                raise RuntimeError('The prepared update has an invalid version')
+            # auto_prepare and staged/candidate hashes were verified above.
+            if not prepared_mod_transition_allowed(version, state, refresh=refresh, downloaded=downloaded,
+                                                   candidate=candidate, build_id=build_id, current_hash=current_hash, compatibility=compatibility):
+                raise StaleCandidate('The mod on the card is not newer than the active one; the active mod keeps running')
+            versions = mod_dir / 'versions'
+            versions.mkdir(exist_ok=True)
+            suffix = ('-volatile2' if linux_refresh else '-switch1') if refresh and not game_rebuild else ''
+            if game_rebuild:
+                suffix += '-game-' + digest(id_file)[:12]
+            name = build_id + '-' + current_hash[:16] + suffix
+            target = versions / name
+            files = ((work / 'input' / 'exefs' / 'subsdk9', 'subsdk9'),
+                     (work / MODULE_LIBRARY, MODULE_LIBRARY), (work / GAME_LIBRARY, GAME_LIBRARY),
+                     (id_file, GAME_LIBRARY + '.id'))
+            if compatibility is not None:
+                files += compatibility.files
+            if target.exists():
+                if any(digest(src) != digest(target / dst) for src, dst in files):
+                    raise RuntimeError('A different prepared version already exists; update was not activated')
+            else:
+                stage = Path(tempfile.mkdtemp(prefix=name + '-', dir=versions))
+                for src, dst in files:
+                    shutil.copy2(src, stage / dst)
+                    if digest(src) != digest(stage / dst): raise RuntimeError('An update file failed verification')
+                os.replace(stage, target)
+            state = {'download_hash': baseline if refresh else current_hash, 'build_id': build_id, 'version': version, 'version_dir': name,
+                     'compat_revision': 1 if WINDOWS else 2,
+                     'active_hashes': {dst: digest(target / dst) for _, dst in files}}
+            # The pointer is the only active-state change, after all three files exist.
+            write_state(state_path, state)
+            # This directory was created solely for this preparation attempt.
+            try: shutil.rmtree(work)
+            except OSError: pass  # A leftover build cache is safe to remove later.
+            print('Lumiose update prepared and applied.', flush=True)
+    except StaleCandidate as exc:
+        # C1 (11-26): a card mod that is not newer is not an error and not activated: the game starts on the active one.
+        # download_hash records this candidate, so the same bytes are not prepared again on every start.
+        print(str(exc), flush=True)
+        write_state(state_path, dict(state, download_hash=current_hash))
+        shutil.rmtree(work, ignore_errors=True)
     version = state.get('version_dir')
     if version:
         if Path(version).name != version: raise RuntimeError('Invalid active update path')
@@ -214,9 +225,11 @@ def launch(config_path, prepare_only=False):
                     print(f'Game item pictures unavailable: {exc}', flush=True)
         except Exception as exc:
             print(f'Game UI icons unavailable: {exc}', flush=True)
-    for key in ('LARECOMP_NO_LAUNCHER', 'LARECOMP_NO_UPDATE_CHECK', 'LARECOMP_HIDDEN', 'LUMIOSE_TEST_OFFLINE_CAPTURE',
+    for key in ('LARECOMP_NO_LAUNCHER', 'LARECOMP_HIDDEN', 'LUMIOSE_TEST_OFFLINE_CAPTURE',
                 'LUMIOSE_TEST_DUMP', 'LUMIOSE_TEST_DROP_FILE'):
         env.pop(key, None)
+    # The launcher's own update check is off for the game: selfupdate.py (the Python layer) is the only updater.
+    env['LARECOMP_NO_UPDATE_CHECK'] = '1'
     if not prepare_only:
         preview = None
         try:

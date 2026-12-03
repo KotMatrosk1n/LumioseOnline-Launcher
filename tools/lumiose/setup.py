@@ -26,6 +26,7 @@ def main():
     ap.add_argument('--install', required=True, type=Path, help='ZA Recomp install containing extracted/ and lasrecomp.exe')
     ap.add_argument('--zig', required=True, type=Path, help='ZA Recomp zig directory')
     ap.add_argument('--server', required=True, help='Lumiose relay address and port')
+    ap.add_argument('--candidate', type=Path, help='the subsdk9 to prepare (the release mod on the card); default: the bundled copy')
     args = ap.parse_args()
     install, zig = args.install.resolve(), args.zig.resolve()
     game = install / 'extracted'
@@ -34,7 +35,10 @@ def main():
     vanilla_id = game / (GAME_LIBRARY + '.id')
     reference = ROOT / 'lumiose' / 'subsdk9'
     bundled = ROOT / 'tools/lumiose/prepackaged.subsdk9'
-    candidate = bundled if bundled.is_file() else reference  # older installations
+    if args.candidate is not None:
+        candidate = args.candidate.resolve()
+    else:
+        candidate = bundled if bundled.is_file() else reference  # older installations
     required = [exe, vanilla, vanilla_id, zig / ZIG, reference, candidate]
     if WINDOWS: required.append(ROOT / 'build' / 'lasrecomp.dll.a')
     for p in required:
