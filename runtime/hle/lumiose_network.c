@@ -138,7 +138,7 @@ HLE_FUNC("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", lumiose_soc
                      (unsigned)ntohs(address.sin_port));
             if (strcmp(endpoint, allow)) {
                 LOG("[lumiose net] test blocked an unexpected destination\n");
-                c->x[0] = (uint32_t)-1;
+                c->x[0] = (uint64_t)(int64_t)-1;
                 return;
             }
         }
@@ -160,13 +160,15 @@ HLE_FUNC("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", lumiose_soc
     }
     if (logged++ < 10) LOG("[lumiose net] send %s, %llu bytes%s\n", result < 0 ? "failed" : "ok",
                            (unsigned long long)c->x[2], result < 0 ? " (invalid address or socket error)" : "");
-    c->x[0] = (uint32_t)result;
+    // 12-03: SendTo / RecvFrom return s64 (the mod declares them so). A -1 stored as (uint32_t) reached the mod as
+    // 4294967295, so its receive loop took "nothing waiting" for a datagram and ran the last one again (up to 15 times).
+    c->x[0] = (uint64_t)(int64_t)result;
 }
 
 HLE_FUNC("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", lumiose_socket_recv) {
     int fd = (int)c->x[0], result = -1;
     static int received;
-    if (getenv("LUMIOSE_TEST_OFFLINE_CAPTURE")) { c->x[0] = (uint32_t)-1; return; }
+    if (getenv("LUMIOSE_TEST_OFFLINE_CAPTURE")) { c->x[0] = (uint64_t)(int64_t)-1; return; }
     struct sockaddr_in address;
 #ifdef _WIN32
     int size = sizeof address;
@@ -189,5 +191,5 @@ HLE_FUNC("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", lumiose_so
         *(uint32_t *)(uintptr_t)c->x[5] = 16;
     }
     if (result >= 0 && received++ < 10) LOG("[lumiose net] received %d bytes\n", result);
-    c->x[0] = (uint32_t)result;
+    c->x[0] = (uint64_t)(int64_t)result;
 }
