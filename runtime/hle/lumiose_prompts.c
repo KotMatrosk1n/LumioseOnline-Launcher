@@ -5,6 +5,8 @@
 #include "za_key_glyphs.h"
 
 enum { PROMPT_TEXT = 1, PROMPT_KEYCAP, PROMPT_CROSS, PROMPT_CIRCLE, PROMPT_SQUARE, PROMPT_TRIANGLE };
+extern int lumiose_social_menu_open(void);
+extern int lumiose_market_menu_open(void);
 
 // [Matroskin] Lumiose passes a logical Switch slot. Resolve it through the current bindings before naming the button.
 HLE_FUNC("vmp_recomp_button_prompt", lumiose_button_prompt) {
@@ -17,7 +19,9 @@ HLE_FUNC("vmp_recomp_button_prompt", lumiose_button_prompt) {
     unsigned shape = PROMPT_TEXT;
     if (style == PROMPTS_KEYBOARD) {
         shape = PROMPT_KEYCAP;
-        label = za_key_token_label(bind_prompt_keyboard_token((int)slot, 0));
+        // [Matroskin] Social and Market use the menu bindings while their respective window is open.
+        const int menu = lumiose_social_menu_open() || lumiose_market_menu_open();
+        label = za_key_token_label(bind_prompt_keyboard_token((int)slot, menu));
     } else {
         const int host = bind_prompt_host((int)slot);
         const int family = style == PROMPTS_STEAMDECK ? 3 : style == PROMPTS_PLAYSTATION ? 2 :

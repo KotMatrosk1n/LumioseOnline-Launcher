@@ -19,6 +19,10 @@ MAX_CAMERA = 64
 MAX_TABLES = 512
 MAX_CASES = 4096
 IMPORTS = ('vmp_recomp_camera_find', 'vmp_recomp_name_ready')
+CAMERA_SEARCH_LOGS = {
+    'primary': b'[violetmp][camera] search ',
+    'own': b'[violetmp][camera] own search ',
+}
 
 
 def _decoder():
@@ -106,7 +110,7 @@ def _stack_arg(insns, before, register, depth=0):
 
 def _camera_string_refs(module, insns):
     constants = {}
-    result = []
+    result = {}
     lo, size = module.rodata
     for ins in insns:
         op = ins.operands
@@ -125,8 +129,9 @@ def _camera_string_refs(module, insns):
             constants[_reg(ins, op[0])] = value
             if lo <= value < lo + size:
                 raw = bytes(module.image[value:min(value + 256, lo + size)]).split(b'\0', 1)[0]
-                if raw.startswith(b'[violetmp][camera] search '):
-                    result.append((ins.address, value, raw.decode('utf-8', 'replace')))
+                for kind, prefix in CAMERA_SEARCH_LOGS.items():
+                    if raw.startswith(prefix):
+                        result.setdefault(kind, []).append((ins.address, value, raw.decode('utf-8', 'replace')))
     return result
 
 
@@ -165,16 +170,22 @@ def discover_camera(module, starts=None):
         if any(word == 0xd40000c1 for word in words) or any('querymemory' in symbol[0].lower() for symbol in module.syms):
             raise ValueError('QueryMemory exists with an unsupported wrapper/import ABI')
         return [], [[lo, bytes(module.image[lo:lo + 4]).hex()]], dict(returns=[], proof='Full text has no SVC6; no QueryMemory import')
-    candidates = []
+    candidates = {}
     for start, calls in callers.items():
         j = bisect.bisect_right(starts, start)
         end = starts[j] if j < len(starts) else lo + size
         if end - start > 0x10000:
             continue
         insns = list(md.disasm(bytes(module.image[start:end]), start))
-        refs = _camera_string_refs(module, insns)
-        if not refs:
+        searches = _camera_string_refs(module, insns)
+        if not searches:
             continue
+        # [Matroskin] Require a single diagnostic signature before assigning a camera query function.
+        if len(searches) != 1:
+            raise ValueError('Camera search contains mixed diagnostic signatures')
+        kind, refs = next(iter(searches.items()))
+        if kind in candidates:
+            raise ValueError('Multiple functions match the ' + kind + ' camera search')
         if not any(x.mnemonic == 'mov' and '#0x7fffffffff' in x.op_str for x in insns):
             raise ValueError('Camera search lacks the bounded39-bit address-map traversal')
         by_pc = {x.address: i for i, x in enumerate(insns)}
@@ -220,15 +231,18 @@ def discover_camera(module, starts=None):
                 selected[call + 4] = (mi, pi, target)
         if not selected:
             raise ValueError('Camera search queries exist but their map-loop ABI is unsupported')
-        candidates.append(dict(start=start, end=end, returns=sorted(selected), string_refs=refs))
-    if len(candidates) != 1:
-        raise ValueError('Expected exactly one structurally qualified primary camera search; found ' + str(len(candidates)))
-    selected = candidates[0]
-    if len(selected['returns']) > MAX_CAMERA:
+        candidates[kind] = dict(start=start, end=end, returns=sorted(selected), string_refs=refs)
+    if 'primary' not in candidates:
+        raise ValueError('Missing structurally qualified primary camera search')
+    report = candidates['primary']
+    if 'own' in candidates:
+        report['own'] = candidates['own']
+    returns = sorted(offset for candidate in candidates.values() for offset in candidate['returns'])
+    if len(returns) > MAX_CAMERA:
         raise ValueError('Camera query return count exceeds runtime contract')
     witnesses = [[off, bytes(module.image[off:off + 20]).hex()] for off in sorted(wrappers)]
-    witnesses += [[off - 4, bytes(module.image[off - 4:off + 4]).hex()] for off in selected['returns']]
-    return selected['returns'], witnesses, selected
+    witnesses += [[off - 4, bytes(module.image[off - 4:off + 4]).hex()] for off in returns]
+    return returns, witnesses, report
 
 
 def discover_switches(module, path, starts=None):

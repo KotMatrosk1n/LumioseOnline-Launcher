@@ -8,6 +8,7 @@ import struct
 import sys
 import zlib
 from game_ui_font import FlatBuffer, archive_from_image
+from game_ui_models import fnv64, index_from_image, read_members
 
 PACK = b'arc/uitexicon_itemitem_0000item_0000.bntx.trpak'
 
@@ -83,6 +84,71 @@ def png_bgra(w, h, raw):
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(scan,6))+chunk(b'IEND',b'')
 
 
+def item_art_aliases(index, archive, library, textures):
+    item_path = 'world/exl/item_data/item_data/item_data.bin'
+    move_path = 'avalon/data/waza_array.bin'
+    wanted = {fnv64(path) for path in (item_path, move_path)}
+    fb = FlatBuffer(index)
+    table = fb.table(fb.u32(0))
+    count, hashes = fb.vector(table[0])
+    _, names = fb.vector(table[1])
+    _, files = fb.vector(table[2])
+    assets = {}
+    for i in range(count):
+        key = fb.u64(hashes + 8*i)
+        if key not in wanted:
+            continue
+        file_row = files + 4*i
+        row = fb.table(file_row + fb.u32(file_row))
+        pack_number = fb.u64(row[0]) if row[0] else 0
+        name = names + 4*pack_number
+        name += fb.u32(name)
+        pack = index[name + 4:name + 4 + fb.u32(name)].decode('utf-8')
+        assets[key] = dict(read_members(archive, pack, library))[key]
+        if len(assets) == len(wanted):
+            break
+
+    def rows(data):
+        table = FlatBuffer(data)
+        root = table.table(table.u32(0))
+        count, start = table.vector(root[0])
+        for i in range(count):
+            pos = start + i*4
+            yield table.table(pos + table.u32(pos))
+
+    move_data = assets[fnv64(move_path)]
+    types = {i: move_data[fields[2]] if len(fields) > 2 and fields[2] else 0
+             for i, fields in enumerate(rows(move_data))}
+    item_data = assets[fnv64(item_path)]
+    items = FlatBuffer(item_data)
+    discs = {}
+    tm_types = {}
+    for fields in rows(item_data):
+        item = items.u32(fields[0]) if fields[0] else 0
+        if not item or not fields[5] or items.u32(fields[5]) != 6 or not fields[11]:
+            continue
+        move_type = types.get(items.u32(fields[11]))
+        if move_type is None:
+            continue
+        tm_types[item] = move_type
+        if item in textures:
+            discs.setdefault(move_type, item)
+    neutral_disc = 332 if 332 in textures else None
+    aliases = {}
+    for item, move_type in tm_types.items():
+        art = discs.get(move_type, neutral_disc)
+        if item not in textures and art is not None:
+            aliases[item] = art
+    for item in range(1231, 1251):
+        art = 1231 + (item - 1231) // 4 * 4
+        if item not in textures and art in textures:
+            aliases[item] = art
+    # [Matroskin] The second story appearance of the same ring has no separate texture.
+    if 2612 not in textures and 2596 in textures:
+        aliases[2612] = 2596
+    return aliases
+
+
 def prepare(install, game, dest):
     folder = game/'romfs'/'arc'/'data.trpfs'
     source = folder if folder.is_file() else game/'romfs.bin'
@@ -91,24 +157,41 @@ def prepare(install, game, dest):
     if not source.is_file() or not library.is_file(): return False
     stamp = source.stat()
     marker = dest/'.items-made'
-    fingerprint = f'{stamp.st_size}:{stamp.st_mtime_ns}:1'
-    if marker.is_file() and marker.read_text() == fingerprint and (dest/'item_0004.png').is_file(): return True
+    fingerprint = f'{stamp.st_size}:{stamp.st_mtime_ns}:2'
+    alias_file = dest/'.item-aliases'
+    if marker.is_file() and marker.read_text() == fingerprint and alias_file.is_file() and (dest/'item_0004.png').is_file():
+        return True
     sys.path.insert(0, str(libdir))
     try: from texture2ddecoder import _texture2ddecoder as decoder
     finally: sys.path.pop(0)
     ooz = ctypes.CDLL(str(library))
     ooz.ooz_decompress.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
-    with source.open('rb') as f: mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    view = memoryview(mm)
-    pack = view if source.name == 'data.trpfs' else archive_from_image(view)
     dest.mkdir(parents=True, exist_ok=True)
-    made = 0
-    for data in unpack_entries(pack, ooz):
-        for name, w, h, bh, tex in textures(data):
-            wb, hb = (w+3)//4, (h+3)//4
-            if w % 4 or h % 4: continue
-            bgra = decoder.decode_bc7(deswizzle(tex, wb, hb, bh), w, h)
-            (dest/(name+'.png')).write_bytes(png_bgra(w,h,bgra)); made += 1
-    if not made: raise ValueError('No game item pictures found')
+    made = set()
+    with source.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+        view = memoryview(mapped)
+        pack = view if source == folder else archive_from_image(view)
+        try:
+            for data in unpack_entries(pack, ooz):
+                for name, w, h, bh, tex in textures(data):
+                    if w % 4 or h % 4:
+                        continue
+                    bgra = decoder.decode_bc7(deswizzle(tex, w // 4, h // 4, bh), w, h)
+                    (dest/(name+'.png')).write_bytes(png_bgra(w, h, bgra))
+                    made.add(int(name[5:]))
+            if not made:
+                raise ValueError('No game item pictures found')
+            aliases = {}
+            try:
+                index = folder.with_suffix('.trpfd').read_bytes() if source == folder else index_from_image(view)
+                aliases = item_art_aliases(index, pack, ooz, made)
+            except (OSError, ValueError, IndexError, KeyError, struct.error) as error:
+                # [Matroskin] The original item art remains usable if an older game has a different metadata table.
+                print(f'Shared game item art unavailable: {error}', flush=True)
+        finally:
+            if pack is not view:
+                pack.release()
+            view.release()
+    alias_file.write_text(''.join(f'{item} {art}\n' for item, art in sorted(aliases.items())), encoding='ascii')
     marker.write_text(fingerprint)
     return True

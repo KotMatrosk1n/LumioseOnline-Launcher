@@ -286,6 +286,10 @@ def main():
         SUPPLIED_COMPATIBILITY[supplied['build_id32']] = supplied
     candidate, tables = tables_for(a.reference, a.candidate)
     if len(candidate.build_id) not in (40, 64): raise RuntimeError('Invalid module build ID')
+    scope = None
+    if WINDOWS:
+        import raid_scope
+        scope = raid_scope.discover(candidate)
     print('Preparing Lumiose build', candidate.build_id, flush=True)
     shutil.copy2(a.game / 'exefs' / 'main', staged / 'main')
     env = os.environ.copy()
@@ -325,6 +329,12 @@ def main():
             candidate.build_id, snapshot=True)
     for script in ('prepare_patched_modules.py', 'find_hook_entries.py'):
         run([py, str(ROOT / 'tools' / 'lumiose' / script)], env, a.work / (script + '.log'))
+    if scope is not None:
+        # [Matroskin] Collect the guest predicate as a dispatch entry before generation.
+        path = a.work / 'entries.json'
+        hook_entries = json.loads(path.read_text(encoding='utf-8'))
+        hook_entries['lumiose'] = sorted(set(hook_entries['lumiose']) | {scope.active - raid_scope.GUEST_BASE})
+        path.write_text(json.dumps(hook_entries, indent=2), encoding='utf-8')
     from fast_retarget import current_cache, retarget, save_cache
     cache_root = a.game.parent / 'lumiose' / 'generation-cache'
     # Optional existing cache is a read-only input. Retarget validates its
@@ -343,8 +353,11 @@ def main():
                LUMIOSE_MODULE_OBJECT_DIR=str(a.work / 'module-objects'),
                LUMIOSE_LIBRARY_OUTPUT=str(a.work / MODULE_LIBRARY),
                LUMIOSE_GAME_OUTPUT=str(a.work / GAME_LIBRARY))
-    for script in ('build_module.py', 'build_patched_game.py'):
-        run([py, str(ROOT / 'tools' / 'lumiose' / script)], env, a.work / (script + '.log'))
+    run([py, str(ROOT / 'tools/lumiose/build_module.py')], env, a.work / 'build_module.py.log')
+    # [Matroskin] Only the final Windows library needs the guard. Cache the original translation.
+    scoped = raid_scope.prepare(a.work, scope) if scope is not None else None
+    build_env = dict(env, LUMIOSE_GAME_GEN=str(scoped)) if scoped is not None else env
+    run([py, str(ROOT / 'tools/lumiose/build_patched_game.py')], build_env, a.work / 'build_patched_game.py.log')
     version = capture(a.exe, a.game, a.work, staged / 'subsdk9', a.work / MODULE_LIBRARY, a.work / GAME_LIBRARY,
                       candidate.build_id, snapshot=False)
     try:

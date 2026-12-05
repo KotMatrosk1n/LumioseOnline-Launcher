@@ -365,6 +365,9 @@ int main(int argc, char **argv) {
     lumiose_windows_entry();
 #endif
     plat_init();
+#ifdef _WIN32
+    plat_guild_logo_init();
+#endif
     log_startup_info();
     if (getenv("LARECOMP_REEXEC")) {  // (reserve_guest_space started this process again)
         const char *why = getenv("LARECOMP_REEXEC_WHY"), *n = getenv("LARECOMP_REEXEC");

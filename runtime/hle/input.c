@@ -196,8 +196,17 @@ static _Atomic uint64_t key_focus_object_seen,key_focus_object_active;
 static int held_key(int sc) { return sc > 0 && sc < SDL_SCANCODE_COUNT && (keys_down[sc] || test_keys[sc]); }
 static uint64_t za_menu_state(void);
 static bool game_mouse_menu_state(uint64_t state);
+extern int lumiose_social_menu_open(void);
+extern int lumiose_market_menu_open(void);
 #define ZA_BAG_STATE 0xd097e1268fc30e11ull
 #define ZA_BIGMAP_STATE 0xd381bdab1369417full
+#define ZA_FIELD_STATE 0x6d6b94e5322163c6ull
+static bool keyboard_uses_menu_directions(uint64_t scene) {
+    // [Matroskin] Field HUD hit targets share the battle scene. They don't own movement.
+    return lumiose_social_menu_open() ||
+           (scene != ZA_FIELD_STATE && scene != ZA_BIGMAP_STATE && game_mouse_menu_state(scene));
+}
+
 static uint64_t keyboard_menu_buttons(uint64_t b, bool menu, bool bag) {
     if (!menu) return b;
     if (held_key(g_bind_key[BIND_LS_UP])) b |= 1ull << BTN_UP;
@@ -213,6 +222,7 @@ static uint64_t keyboard_menu_buttons(uint64_t b, bool menu, bool bag) {
 static void recompute_keyboard(void) {
     uint64_t b = 0;
     uint64_t scene = za_menu_state();
+    const bool menu = keyboard_uses_menu_directions(scene);
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (held_key(g_bind_key[i])) b |= 1ull << i;
     bool focus_down = held_key(g_bind_key[BIND_ZL]);
@@ -253,10 +263,24 @@ static void recompute_keyboard(void) {
     }
     // The map consumes a two-axis pan vector. Ordinary menus use W/S as
     // discrete navigation, which must not also suppress the map's Y axis.
-    bool bag = scene == ZA_BAG_STATE, menu = game_mouse_menu_state(scene) && scene != ZA_BIGMAP_STATE;
+    const bool bag = scene == ZA_BAG_STATE;
+    int32_t lx = bag ? 0 : (held_key(g_bind_key[BIND_LS_RIGHT]) - held_key(g_bind_key[BIND_LS_LEFT])) * 32767;
+    int32_t ly = menu ? 0 : (held_key(g_bind_key[BIND_LS_UP]) - held_key(g_bind_key[BIND_LS_DOWN])) * 32767;
+    if (scene == ZA_FIELD_STATE && !menu && g_settings.dpad_move) {
+        const uint64_t direction_mask = (1ull << BTN_LEFT) | (1ull << BTN_RIGHT) | (1ull << BTN_UP) | (1ull << BTN_DOWN);
+        if (!lx && !ly) {
+            const int dx = (int)((b >> BTN_RIGHT) & 1) - (int)((b >> BTN_LEFT) & 1);
+            const int dy = (int)((b >> BTN_UP) & 1) - (int)((b >> BTN_DOWN) & 1);
+            const int32_t magnitude = dx && dy ? 23170 : 32767;
+            lx = dx * magnitude;
+            ly = dy * magnitude;
+        }
+        // [Matroskin] The same arrow press must not also send out or recall a Pokémon.
+        b &= ~direction_mask;
+    }
     key_buttons = keyboard_menu_buttons(b, menu, bag);
-    key_lx = bag ? 0 : (held_key(g_bind_key[BIND_LS_RIGHT]) - held_key(g_bind_key[BIND_LS_LEFT])) * 32767;
-    key_ly = menu ? 0 : (held_key(g_bind_key[BIND_LS_UP]) - held_key(g_bind_key[BIND_LS_DOWN])) * 32767;
+    key_lx = lx;
+    key_ly = ly;
     key_rx = (held_key(g_bind_key[BIND_RS_RIGHT]) - held_key(g_bind_key[BIND_RS_LEFT])) * 32767;
     key_ry = (held_key(g_bind_key[BIND_RS_UP]) - held_key(g_bind_key[BIND_RS_DOWN])) * 32767;
 }
@@ -308,12 +332,33 @@ static void recompute_pad(void) {
 // and release SDL hands over together (a Bluetooth pad's reports often come batched), or that fell between two of the
 // game's polls, never showed: the game's menus took a second press now and then. A press the game hasn't polled yet
 // that is released is still given to the game's next polls (fill_state). UI thread: note_press; game thread: the rest.
-static _Atomic uint64_t press_unseen;  // pressed (events), not yet in a state the game polled
-static _Atomic uint64_t tap_buttons;   // released while unseen: the game's next poll gets them
+typedef struct {
+    _Atomic uint64_t unseen;  // down event the game has yet to poll
+    _Atomic uint64_t taps;    // released before that poll
+    _Atomic unsigned reset;
+} PressEvents;
+static PressEvents keyboard_mouse_presses, gamepad_presses;
+
+typedef struct { uint64_t buttons, frame; unsigned reset; } FrameTaps;
+static uint64_t collect_taps(PressEvents *events, FrameTaps *latched, uint64_t held,
+                             uint64_t frame, bool captured) {
+    atomic_fetch_and(&events->unseen, ~held);
+    uint64_t taps = atomic_exchange(&events->taps, 0);
+    unsigned reset = atomic_load(&events->reset);
+    if (frame != latched->frame || reset != latched->reset) *latched = (FrameTaps){0, frame, reset};
+    if (captured) latched->buttons = 0;
+    else latched->buttons |= taps;
+    return latched->buttons;
+}
+
+static void clear_presses(PressEvents *events) {
+    atomic_store(&events->unseen, 0);
+    atomic_store(&events->taps, 0);
+    atomic_fetch_add(&events->reset, 1);
+}
 // This private state belongs to the exact verified Lumiose 1.4.3 module. It is
 // updated by the mod when the game's scene changes; never guess on other builds.
 enum { SHORTCUT_NONE, SHORTCUT_MENU, SHORTCUT_RESEARCH, SHORTCUT_DEX, SHORTCUT_BOXES, SHORTCUT_SATCHEL };
-#define ZA_FIELD_STATE 0x6d6b94e5322163c6ull
 #define ZA_TITLE_STATE 0xdc11bb8aeed5409eull
 static _Atomic uint64_t title_confirm_until;
 static bool title_key_confirm_allowed(uint64_t scene,bool repeat,bool captured,int scancode){
@@ -477,6 +522,7 @@ static _Atomic int reward_wheel_steps;
 static _Atomic uint64_t reward_wheel_buttons;
 static _Atomic bool menu_back_request;
 static _Atomic bool menu_back_active;
+static _Atomic bool menu_back_interrupted;
 static _Atomic uint64_t menu_back_buttons;
 static _Atomic bool mouse_drag_visual, mouse_drag_released, mouse_drag_picked;
 static _Atomic bool mouse_drag_wheel_allowed;
@@ -612,6 +658,7 @@ static void reward_wheel_tick(uint64_t frame, uint64_t scene) {
 }
 static void menu_back_tick(uint64_t frame, uint64_t scene) {
     static uint64_t start; static bool active;
+    if (atomic_exchange(&menu_back_interrupted, false)) active = false;
     if (atomic_exchange(&menu_back_request, false)) { active = true; start = frame; }
     if (!scene || menu_input_captured() || frame < start) active = false;
     if (active && frame - start >= 6) active = false;
@@ -1664,7 +1711,20 @@ static void shortcut_tick(uint64_t frame, uint64_t state) {
     atomic_store(&shortcut_buttons, bits);
 }
 static _Atomic int lumiose_chat_wheel_pending;  // Retained if the bridge ring is full.
+static _Atomic uint64_t guild_input_until, guild_wheel;
 extern int lumiose_scroll_menu_open(void);
+
+static bool guild_input_active(void) {
+    return SDL_GetTicks() < atomic_load(&guild_input_until);
+}
+
+HLE_FUNC("vmp_recomp_guild_wheel", lumiose_guild_wheel) {
+    const bool active = c->x[0] != 0;
+    // [Matroskin] Stop intercepting input if the guest closes or stops presenting the window.
+    atomic_store(&guild_input_until, active ? SDL_GetTicks() + 350 : 0);
+    const uint64_t wheel = atomic_exchange(&guild_wheel, 0);
+    c->x[0] = active ? wheel : 0;
+}
 
 // The pre-1.4.4 mod has no chat-focus signal. Keyboard chat mode is entered
 // explicitly with Enter and exited with Escape or when the keyboard opens.
@@ -1759,12 +1819,12 @@ static uint64_t pad_bits(int host) {   // the game buttons bound to host button 
     return b;
 }
 uint64_t input_gamepad_button_bits(int host) { return pad_bits(host); }
-static void note_press(uint64_t down, uint64_t up) {
+static void note_press(PressEvents *events, uint64_t down, uint64_t up) {
     if (down) { extern void lumiose_keyboard_note_buttons(uint64_t); lumiose_keyboard_note_buttons(down); }
-    if (down) press_unseen |= down;
+    if (down) atomic_fetch_or(&events->unseen, down);
     if (up) {
-        uint64_t u = atomic_fetch_and(&press_unseen, ~up) & up;
-        if (u) tap_buttons |= u;
+        uint64_t u = atomic_fetch_and(&events->unseen, ~up) & up;
+        if (u) atomic_fetch_or(&events->taps, u);
     }
 }
 
@@ -1791,11 +1851,14 @@ void input_reset(void) {
     atomic_store(&reward_wheel_steps, 0); atomic_store(&reward_wheel_buttons, 0);
     atomic_store(&bag_drag_request, 0); atomic_store(&bag_give_seen, 0); atomic_store(&bag_give_row, -1);
     atomic_fetch_add(&bag_drag_generation, 1);
-    press_unseen = 0, tap_buttons = 0;
+    clear_presses(&keyboard_mouse_presses);
+    clear_presses(&gamepad_presses);
     // Releases while a text dialog owns input never reach input_handle_event.
     // Drop the previously held game buttons until the next controller event.
     atomic_store(&pad_buttons, 0);
     atomic_store(&lumiose_chat_wheel_pending, 0);
+    atomic_store(&guild_input_until, 0);
+    atomic_store(&guild_wheel, 0);
     atomic_store(&legacy_chat_mode, false);
     pthread_mutex_lock(&legacy_chat_lock);
     legacy_chat_read = legacy_chat_write = 0;
@@ -2242,6 +2305,19 @@ static uint64_t touch_position(float x, float y) {
     uint32_t tx = (uint32_t)(x * 1280.0f / w), ty = (uint32_t)(y * 720.0f / h);
     return TOUCH_VALID | ((uint64_t)ty << 32) | tx;
 }
+
+// [Matroskin] Send Guild wheel input together with its pointer position so the guest can choose the list.
+static void guild_queue_wheel(float x, float y, int steps) {
+    const uint64_t touch = touch_position(x, y);
+    if (!touch) return;
+    const uint64_t point = ((touch >> 16) & 0xffff0000u) | (touch & 0xffffu);
+    uint64_t previous = atomic_load(&guild_wheel), next;
+    do {
+        const int sum = (uint32_t)previous == point ? (int16_t)(previous >> 48) + steps : steps;
+        const int bounded = sum > 20 ? 20 : sum < -20 ? -20 : sum;
+        next = ((uint64_t)(uint16_t)bounded << 48) | point;
+    } while (!atomic_compare_exchange_weak(&guild_wheel, &previous, next));
+}
 static int party_button_for_state(unsigned selected, unsigned out) {
     return selected && selected <= 6 && selected == out ? BTN_DOWN : BTN_UP;
 }
@@ -2462,7 +2538,9 @@ void input_mouse_update(SDL_Window *w) {
     }
     bool want = g_settings.mouse_camera == MOUSE_CAM_CAPTURED && !menu_cursor_needed() && !input_user_blocked_any() &&
                 !mouse_touch_enabled() && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS);
-    if (!want && (pad || keys_down[SDL_SCANCODE_LALT] || game_mouse_menu_active() || lumiose_scroll_menu_open()) && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS)) {
+    if (guild_input_active()) want = false;
+    if (!want && (pad || keys_down[SDL_SCANCODE_LALT] || game_mouse_menu_active() || lumiose_scroll_menu_open() || guild_input_active()) &&
+        (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS)) {
         SDL_ShowCursor(); cursor_hidden = false;
     }
     if (want == mouse_held) return;
@@ -2539,6 +2617,7 @@ static void select_gamepad(SDL_JoystickID removed) {
         SDL_CloseGamepad(pad);
     }
     pad = next;
+    clear_presses(&gamepad_presses);
     pad_trigger_down[0] = pad && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
     pad_trigger_down[1] = pad && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
     if (pad) {
@@ -2558,6 +2637,55 @@ static void select_gamepad(SDL_JoystickID removed) {
 
 static bool gamepad_input_allowed(SDL_JoystickID id) {
     return host_test ? id == TEST_DEVICE : pad && SDL_GetGamepadID(pad) == id;
+}
+
+static bool abort_mouse_menu_drag(void) {
+    if (!atomic_load(&mouse_drag_visual) && !atomic_load(&mouse_drag_picked)) return false;
+    atomic_store(&mouse_drag_abort, true);
+    atomic_store(&mouse_drag_visual, false);
+    mouse_menu_down = -1;
+    mouse_menu_down_scene = 0;
+    mouse_menu_drag_started = false;
+    SDL_CaptureMouse(false);
+    return true;
+}
+
+static void gamepad_button_down(uint64_t buttons) {
+    if (!buttons || menu_input_captured()) return;
+    if (atomic_load(&mouse_drag_visual) || atomic_load(&mouse_drag_picked)) {
+        if (buttons & ((1ull << BTN_X) | (1ull << BTN_B))) abort_mouse_menu_drag();
+        return;
+    }
+
+    // [Matroskin] A real button press takes over from queued mouse or keyboard navigation.
+    if (atomic_load(&shortcut_request) || atomic_load(&shortcut_running)) shortcut_cancel();
+    if (atomic_load(&mouse_menu_request) || atomic_load(&mouse_menu_running)) mouse_menu_cancel();
+    if (atomic_load(&mouse_tab_request) || atomic_load(&mouse_tab_running)) mouse_tab_cancel();
+    if (atomic_exchange(&menu_back_request, false) || atomic_load(&menu_back_active))
+        atomic_store(&menu_back_interrupted, true);
+    atomic_fetch_add(&bag_drag_generation, 1);
+    atomic_store(&bag_drag_request, 0);
+    atomic_store(&mouse_ack_confirm, 0);
+    atomic_store(&box_context_request, 0);
+    atomic_store(&box_context_click_pending, false);
+    atomic_store(&box_context_confirm_start, 0);
+    atomic_store(&box_context_buttons, 0);
+    if (buttons & (1ull << BTN_B)) atomic_store(&mouse_menu_modal_scene, 0);
+    direct_list_cancel();
+    za_mouse_ui_cancel();
+
+    // [Matroskin] A previous keyboard target can stay latched while a controller is
+    // connected. Leave physical targeting alone when switching devices.
+    const uint64_t face_buttons = (1ull << BTN_A) | (1ull << BTN_B) | (1ull << BTN_X) | (1ull << BTN_Y);
+    const uint64_t aim_buttons = (1ull << BTN_ZL) | (1ull << BTN_ZR);
+    if ((buttons & face_buttons) && key_focus_toggled && !held_key(g_bind_key[BIND_ZL]) &&
+        za_menu_state() == ZA_FIELD_STATE &&
+        !(pad_buttons & aim_buttons)) {
+        key_focus_toggled = false;
+        key_focus_acquired = false;
+        key_focus_started = key_focus_started_frame = 0;
+        recompute_keyboard();
+    }
 }
 
 void input_handle_event(const SDL_Event *e) {
@@ -2621,14 +2749,11 @@ void input_handle_event(const SDL_Event *e) {
                     atomic_store(&mouse_menu_modal_scene, state);
                 }
             }
-            if (atomic_load(&mouse_drag_visual) || atomic_load(&mouse_drag_picked)) {
-                atomic_store(&mouse_drag_abort, true); atomic_store(&mouse_drag_visual, false);
-                mouse_menu_down = -1; mouse_menu_down_scene = 0; mouse_menu_drag_started = false; SDL_CaptureMouse(false);
-                return;
-            }
+            if (abort_mouse_menu_drag()) return;
             mouse_menu_cancel();
             if (atomic_load(&shortcut_running) || atomic_load(&shortcut_request)) shortcut_cancel();
-            else if (!menu_input_captured() && za_menu_state() == ZA_FIELD_STATE &&
+            else if (!menu_input_captured() && !lumiose_social_menu_open() && !lumiose_market_menu_open() &&
+                     za_menu_state() == ZA_FIELD_STATE &&
                      !atomic_load(&mouse_aim_active) && !(key_buttons & (1ull << BTN_ZR))) {
                 int key = e->key.scancode, kind = SHORTCUT_NONE;
                 if (key == g_bind_key[BIND_RESEARCH]) kind = SHORTCUT_RESEARCH;
@@ -2638,7 +2763,7 @@ void input_handle_event(const SDL_Event *e) {
                 else if (key == g_bind_key[BIND_CANCEL] && !key_focus_toggled) kind = SHORTCUT_MENU;
                 if (kind) {
                     key_focus_toggled = false; recompute_keyboard();
-                    atomic_store(&tap_buttons, 0); atomic_store(&press_unseen, 0);
+                    clear_presses(&keyboard_mouse_presses);
                     atomic_store(&shortcut_request, kind);
                     return;
                 }
@@ -2659,7 +2784,7 @@ void input_handle_event(const SDL_Event *e) {
         uint64_t before = key_buttons;
         recompute_keyboard();
         uint64_t now = key_buttons;
-        note_press(now & ~before, before & ~now);
+        note_press(&keyboard_mouse_presses, now & ~before, before & ~now);
         break;
     }
     case SDL_EVENT_GAMEPAD_ADDED:
@@ -2669,29 +2794,35 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         if (!gamepad_input_allowed(e->gbutton.which)) break;
-        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-            atomic_fetch_add(&bag_drag_generation, 1); atomic_store(&bag_drag_request, 0);
-        }
         const uint64_t b = pad_bits(e->gbutton.button);
-        note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
+        note_press(&gamepad_presses, e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
         recompute_pad();
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) gamepad_button_down(b);
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (!gamepad_input_allowed(e->gaxis.which)) break;
+        recompute_pad();
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             bool on = e->gaxis.value > 16000;
             if (on != pad_trigger_down[t]) {
                 uint64_t b = pad_bits(PADB_LTRIGGER + t);
-                note_press(on ? b : 0, on ? 0 : b);
+                note_press(&gamepad_presses, on ? b : 0, on ? 0 : b);
                 pad_trigger_down[t] = on;
+                if (on) gamepad_button_down(b);
             }
         }
-        recompute_pad();
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (guild_input_active() && !menu_input_captured()) {
+            if (e->button.button == SDL_BUTTON_LEFT && e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                const uint64_t p = touch_position(e->button.x, e->button.y);
+                touch_active = p; touch_pending = p;
+            }
+            break;
+        }
         uint64_t scene = za_menu_state();
         if(scene==ZA_MOVES_STATE&&!menu_input_captured()&&!lumiose_scroll_menu_open()){
             int w=0,h=0;if(touch_window)SDL_GetWindowSize(touch_window,&w,&h);
@@ -2878,7 +3009,7 @@ void input_handle_event(const SDL_Event *e) {
         recompute_mouse_locked();
         uint64_t after = mouse_buttons;
         pthread_mutex_unlock(&mouse_buttons_lock);
-        note_press(after & ~before, before & ~after);
+        note_press(&keyboard_mouse_presses, after & ~before, before & ~after);
         break;
     }
     case SDL_EVENT_MOUSE_WHEEL: {
@@ -2893,6 +3024,10 @@ void input_handle_event(const SDL_Event *e) {
         fraction += y;
         int steps = (int)fraction;
         fraction -= steps;
+        if (guild_input_active()) {
+            if (steps) guild_queue_wheel(e->wheel.mouse_x, e->wheel.mouse_y, steps);
+            break;
+        }
         uint64_t wheel_scene = za_menu_state();
         if(steps&&(wheel_scene==ZA_SHOP_STATE||wheel_scene==ZA_OUTFITS_STATE))za_mouse_ui_cancel();
         if(steps&&za_shop_quantity_active()){
@@ -3303,6 +3438,9 @@ RT_ON_RESET(input_reboot_reset) {
     atomic_store(&box_wheel_steps, 0); atomic_store(&box_wheel_buttons, 0);
     atomic_store(&reward_wheel_steps, 0); atomic_store(&reward_wheel_buttons, 0);
     atomic_store(&menu_back_request, false); atomic_store(&menu_back_active, false); atomic_store(&menu_back_buttons, 0);
+    atomic_store(&menu_back_interrupted, true);
+    clear_presses(&keyboard_mouse_presses);
+    clear_presses(&gamepad_presses);
     pthread_mutex_lock(&drag_capture_lock);
     drag_capture.serial++; drag_capture_pending = false; drag_capture_ready_serial = 0;
     free(drag_capture_pixels); drag_capture_pixels = NULL;
@@ -3359,10 +3497,18 @@ void input_frame(uint64_t frame) {
         atomic_store(&box_context_request, 0); atomic_store(&box_context_click_pending, false); atomic_store(&box_context_confirm_start, 0); atomic_store(&box_context_buttons, 0);
     }
     static uint64_t keyboard_scene;
+    static bool keyboard_menu_directions;
+    const bool menu_directions = keyboard_uses_menu_directions(scene);
     if (scene != keyboard_scene) {
         if (scene == ZA_BOX_STATE || keyboard_scene == ZA_BOX_STATE) atomic_store(&za_box_active_area, -1);
         keyboard_scene = scene; atomic_fetch_add(&mouse_list_scene_epoch, 1);
-        atomic_store(&mouse_list_wheel, 0); recompute_keyboard();
+        atomic_store(&mouse_list_wheel, 0);
+        keyboard_menu_directions = menu_directions;
+        recompute_keyboard();
+    } else if (keyboard_menu_directions != menu_directions) {
+        keyboard_menu_directions = menu_directions;
+        // [Matroskin] Opening and closing a Lumiose window need not change the native scene.
+        recompute_keyboard();
     }
     if (scene != atomic_load(&mouse_menu_modal_scene)) atomic_store(&mouse_menu_modal_scene, 0);
     if (!game_mouse_menu_state(scene)) {
@@ -3672,38 +3818,38 @@ static void fill_state(Cpu *c) {
     uint64_t keyboard = keyboard_without_aim_sprint(key_buttons);
     bool suppress_sprint = (atomic_load(&mouse_aim_active) || (key_buttons & (1ull << BTN_ZL))) &&
                            !atomic_load(&key_cancel_down) && !atomic_load(&key_move_b_down);
-    uint64_t held = keyboard | pad_buttons;
+    const uint64_t gamepad_held = pad_buttons;
+    const bool mouse_clearing_cancel = atomic_load(&mouse_cancel_clear);
+    uint64_t held = keyboard;
     // Release sprint/back before the synthetic cancel press, so holding Shift
     // cannot hide the B press edge required to put the ball away.
-    if (atomic_load(&mouse_cancel_clear)) held &= ~(1ull << BTN_B);
+    if (mouse_clearing_cancel) held &= ~(1ull << BTN_B);
     held |= mouse_buttons;
-    atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
-    static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)
+    static FrameTaps keyboard_mouse_taps, gamepad_taps;
+    const uint64_t frame = renderer_present_count();
+    const uint64_t tap = collect_taps(&keyboard_mouse_presses, &keyboard_mouse_taps, held, frame, menu);
+    const uint64_t gamepad = gamepad_held | collect_taps(&gamepad_presses, &gamepad_taps, gamepad_held, frame, menu);
     static uint64_t action_tap, action_tap_frame;
     {
-        extern uint64_t renderer_present_count(void);
-        uint64_t t = atomic_exchange(&tap_buttons, 0), f = renderer_present_count();
         uint64_t actions = atomic_load(&key_normal_actions);
         atomic_fetch_and(&key_normal_unseen, ~actions);
         uint64_t at = atomic_exchange(&key_normal_taps, 0);
-        if (at) action_tap = at, action_tap_frame = f;
-        else if (f > action_tap_frame) action_tap = 0;
-        if (t) {
-            tap |= t, tap_frame = f;
-            if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
-        } else if (f > tap_frame) tap = 0;
+        if (at) action_tap = at, action_tap_frame = frame;
+        else if (frame > action_tap_frame) action_tap = 0;
     }
     uint64_t b = menu ? script_buttons : held | tap | script_buttons;
     uint64_t title_until=atomic_load(&title_confirm_until),title_frame=renderer_present_count();
     if(!menu&&title_until&&za_menu_state()==ZA_TITLE_STATE&&title_frame<title_until)b|=1ull<<BTN_A;
     else if(title_until)atomic_store(&title_confirm_until,0);
-    if (!menu && (atomic_load(&mouse_cancel_clear) || (suppress_sprint && !(mouse_buttons & (1ull << BTN_B)))))
+    if (!menu && (mouse_clearing_cancel || (suppress_sprint && !(mouse_buttons & (1ull << BTN_B)))))
         b &= ~(1ull << BTN_B);
     if (!menu) {
         extern uint64_t renderer_present_count(void);
         b = keyboard_cancel_edges(b, renderer_present_count());
+        // [Matroskin] Keyboard sprint and the mouse cancel sequence share the Back bit.
+        // Blend the controller afterward so neither can erase its Back press.
         b = keyboard_normal_action_focus(b, atomic_load(&key_normal_actions) | action_tap);
-        b |= legacy_chat_pulse();
+        b |= gamepad | legacy_chat_pulse();
     }
     if (!menu && atomic_load(&shortcut_running)) {
         const uint64_t mask = (1ull << BTN_A) | (1ull << BTN_B) | (1ull << BTN_X) | (1ull << BTN_Y) |
@@ -3734,7 +3880,10 @@ static void fill_state(Cpu *c) {
     if(!menu&&ack_confirm&&atomic_load(&mouse_ack_confirm_scene)==za_menu_state()&&ack_frame>=ack_confirm&&ack_frame-ack_confirm<4)
         b=(b&~(1ull<<BTN_ZL))|(1ull<<BTN_A);
     else if(ack_confirm&&ack_frame>=ack_confirm+4)atomic_store(&mouse_ack_confirm,0);
-    if (!menu && atomic_load(&menu_back_active)) { b &= ~((1ull << BTN_ZL) | (1ull << BTN_B)); b |= atomic_load(&menu_back_buttons); }
+    if (!menu && atomic_load(&menu_back_active) && !atomic_load(&menu_back_interrupted)) {
+        b &= ~((1ull << BTN_ZL) | (1ull << BTN_B));
+        b |= atomic_load(&menu_back_buttons);
+    }
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
         extern uint64_t renderer_present_count(void);
         static uint64_t until;

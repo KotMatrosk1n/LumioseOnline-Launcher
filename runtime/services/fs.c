@@ -988,6 +988,7 @@ static Service *open_romfs_storage(void) {
 typedef struct {
     char root[1024];
     bool journaled;
+    bool sdcard;
     int npending;
     char pending[PENDING_MAX][1100];
     bool failed[PENDING_MAX];  // a write to this working copy failed: dropped at the Commit, never published
@@ -1377,7 +1378,8 @@ static int rm_rf(const char *p, bool keep_root) {
 static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
-    host_path(fs, in_path(req, 0), p, sizeof p);
+    const char *guest_path = in_path(req, 0);
+    host_path(fs, guest_path, p, sizeof p);
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
         int fd = plat_open_file(p, O_CREAT | O_EXCL | O_RDWR);
@@ -1403,6 +1405,14 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 8: {  // OpenFile(mode)
         uint32_t mode = IN(uint32_t, 0);
+#ifdef _WIN32
+        const char *filename = guest_path[0] == '/' ? guest_path + 1 : guest_path;
+        // [Matroskin] Prepare the pixel file only for the dedicated guest SD card read.
+        if (fs->sdcard && mode == 1 && !strcmp(filename, "guild-logo.rgba") && !plat_guild_logo_prepare(p)) {
+            resp->result = FS_PATH_NOT_FOUND;
+            break;
+        }
+#endif
         bool save = fs->journaled && (mode & 2);
         char work[2100];
         struct stat sb;
@@ -1471,6 +1481,7 @@ static Service *open_host_fs(const char *sub) {
     // (Link's Awakening only: Pokémon Z-A renames its save files while they are open - a working copy wouldn't follow
     // the rename - so its saves are written in place, as before the journal)
     fs->journaled = strcmp(sub, "sdcard") != 0 && g_game_is_la;
+    fs->sdcard = !strcmp(sub, "sdcard");
     pthread_mutex_lock(&g_mount_lock);
     bool other_live = false;
     for (int i = 0; i < LIVE_MOUNTS_MAX; i++)

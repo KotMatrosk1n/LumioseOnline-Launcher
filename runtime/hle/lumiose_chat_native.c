@@ -2,6 +2,9 @@
 #include "lumiose_chat_bridge.h"
 #include "../input_bind.h"
 #include <string.h>
+#include <math.h>
+#include <float.h>
+#include <pthread.h>
 
 extern void menu_notice(const char *text, int seconds);
 extern void input_release_keyboard_for_chat(void);
@@ -11,12 +14,45 @@ static char draft[121];
 static size_t cursor;
 static bool focused, owns_draft, dirty, select_all, send_pending, close_pending, window_edit;
 static uint8_t active_field;
+static bool recipient_hover;
 static uint8_t click_target;
 static uint64_t click_deadline;
 static bool key_owned[SDL_SCANCODE_COUNT];
 static bool pad_owned[SDL_GAMEPAD_BUTTON_COUNT];
+static pthread_mutex_t pad_lock=PTHREAD_MUTEX_INITIALIZER;
+static bool pad_keyboard,pad_changed;
+static uint32_t pad_generation;
+static int pad_action,pending_tab=-1;
+static char pad_text[121];
+
+bool lumiose_chat_native_pad_active(void) { return __atomic_load_n(&pad_keyboard,__ATOMIC_ACQUIRE); }
+uint32_t lumiose_chat_native_pad_generation(void) { return __atomic_load_n(&pad_generation,__ATOMIC_ACQUIRE); }
+bool lumiose_chat_native_pad_copy(char out[121]) {
+    pthread_mutex_lock(&pad_lock);
+    bool active=lumiose_chat_native_pad_active();
+    if(active)memcpy(out,pad_text,121);
+    pthread_mutex_unlock(&pad_lock);return active;
+}
+void lumiose_chat_native_pad_change(const char *text,int action) {
+    pthread_mutex_lock(&pad_lock);
+    if(lumiose_chat_native_pad_active()) {
+        if(text && strlen(text)<=120) { memcpy(pad_text,text,strlen(text)+1);pad_changed=true; }
+        pad_action=action;
+        if(action)__atomic_store_n(&pad_keyboard,false,__ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&pad_lock);
+}
+static void pad_updates(void) {
+    // [Matroskin] The controller keyboard hands edits back to the native composer through this locked mailbox.
+    pthread_mutex_lock(&pad_lock);
+    if(pad_changed) { memcpy(draft,pad_text,121);cursor=strlen(draft);owns_draft=true;dirty=true;select_all=false;pad_changed=false; }
+    if(pad_action>0)send_pending=true;
+    pad_action=0;
+    pthread_mutex_unlock(&pad_lock);
+}
 
 static size_t previous(size_t p) {
+    // [Matroskin] Caret indices are byte offsets. Move over a whole UTF-8 code point before editing.
     if (p) { --p; while (p && ((unsigned char)draft[p] & 0xc0) == 0x80) --p; }
     return p;
 }
@@ -52,7 +88,49 @@ static void insert(const char *s) {
     memcpy(draft + cursor, s, n); cursor += n; dirty = true;
 }
 
+static bool in_rect(LumioseChatRect r,float x,float y) {
+    return isfinite(r.x0)&&isfinite(r.y0)&&isfinite(r.x1)&&isfinite(r.y1)&&r.x1>r.x0&&r.y1>r.y0&&
+        x>=r.x0 && x<=r.x1 && y>=r.y0 && y<=r.y1;
+}
+bool lumiose_chat_native_pointer(float x,float y,float wheel,bool click) {
+    __atomic_store_n(&recipient_hover,false,__ATOMIC_RELEASE);
+    LumioseChatSnapshot state; LumioseChatLayout layout;
+    if(!isfinite(x)||!isfinite(y)||!isfinite(wheel)||!lumiose_chat_bridge_snapshot(&state)||state.version<4||
+       !(state.state&LUMIOSE_CHAT_SHOWN)||(state.state&(LUMIOSE_CHAT_KEYBOARD|LUMIOSE_CHAT_OTHER_WINDOW))||
+       !lumiose_chat_bridge_layout(&layout)||!in_rect(layout.panel,x,y))return false;
+    __atomic_store_n(&recipient_hover,x<layout.field.x0 && y>=layout.field.y0 && y<=layout.field.y1,__ATOMIC_RELEASE);
+    if(wheel) {
+        int lines=(int)roundf(fmaxf(-200,fminf(200,wheel*3))); if(!lines)lines=wheel>0?1:-1;
+        if(lines>200)lines=200;if(lines< -200)lines=-200;
+        // [Matroskin] Consume a hovered wheel even while the command queue is busy.
+        lumiose_chat_bridge_command(LUMIOSE_CHAT_HOVER_SCROLL,(int16_t)lines,NULL);return true;
+    }
+    if(!click)return true;
+    if(in_rect(layout.close,x,y)) { send_pending=false;close_pending=true;__atomic_store_n(&pad_keyboard,false,__ATOMIC_RELEASE);return true; }
+    for(int i=0;i<9;++i)if(in_rect(layout.tabs[i],x,y)) {
+        if(state.state&LUMIOSE_CHAT_FOCUSED)lumiose_chat_bridge_command(LUMIOSE_CHAT_TAB_SET,i,NULL);
+        else if(lumiose_chat_bridge_command(LUMIOSE_CHAT_FOCUS,0,NULL))pending_tab=i;
+        return true;
+    }
+    if(in_rect(layout.send,x,y))return lumiose_chat_native_click(true);
+    if(in_rect(layout.field,x,y)) {
+        if(!lumiose_chat_native_click(false))return false;
+        // [Matroskin] A previously rendered draft cannot supply caret offsets for newer text.
+        if(focused&&owns_draft&&layout.draft_hash==lumiose_chat_hash(draft)) {
+            float nearest=FLT_MAX;
+            for(size_t i=0;i<=strlen(draft);++i) {
+                float at=layout.caret_x[i]; if(!isfinite(at)||fabsf(at)>1000000)continue;
+                float distance=fabsf(at-x); if(distance<nearest) { nearest=distance;cursor=i; }
+            }
+            select_all=false;
+        }
+        return true;
+    }
+    return false;
+}
+
 void lumiose_chat_native_tick(void) {
+    pad_updates();
     LumioseChatSnapshot s;
     bool bridge = lumiose_chat_bridge_snapshot(&s);
     if (click_target) {
@@ -61,12 +139,15 @@ void lumiose_chat_native_tick(void) {
         else if (s.focus_field == click_target && lumiose_chat_bridge_command(LUMIOSE_CHAT_EDIT, click_target, NULL))
             click_target = 0;
     }
-    bool edit = bridge && s.version == 2 && (s.state & LUMIOSE_CHAT_FIELD_EDIT) && s.focus_field >= 2 && s.focus_field <= 13;
+    bool edit = bridge && s.version >= 2 && (s.state & LUMIOSE_CHAT_FIELD_EDIT) && s.focus_field >= 2 && s.focus_field <= 13;
     bool chat = bridge && (s.state & LUMIOSE_CHAT_FOCUSED) && !(s.state & LUMIOSE_CHAT_OTHER_WINDOW);
     if ((!chat && !edit) || (s.state & LUMIOSE_CHAT_KEYBOARD)) {
+        if(bridge && s.version>=4)lumiose_chat_bridge_input(LUMIOSE_INLINE_READY|(__atomic_load_n(&recipient_hover,__ATOMIC_ACQUIRE)?LUMIOSE_INLINE_RECIPIENT_HOVER:0),0,0);
         focused = owns_draft = dirty = select_all = send_pending = close_pending = window_edit = false;
         active_field = 0;
         draft[0] = 0; cursor = 0;
+        __atomic_store_n(&pad_keyboard,false,__ATOMIC_RELEASE);
+        if(!bridge || !(s.state&LUMIOSE_CHAT_SHOWN) || (s.state&LUMIOSE_CHAT_OTHER_WINDOW))pending_tab=-1;
         return;
     }
     uint8_t field = edit ? s.focus_field : 1;
@@ -76,18 +157,29 @@ void lumiose_chat_native_tick(void) {
         owns_draft = s.draft_len == 0; draft[0] = 0; cursor = 0;
         dirty = select_all = send_pending = close_pending = false;
     }
-    if (close_pending) {
-        if (lumiose_chat_bridge_command(LUMIOSE_CHAT_CLOSE, 0, NULL)) close_pending = false;
-    } else {
+    char canonical[128];
+    if (!window_edit && !dirty && !send_pending && !close_pending && lumiose_chat_bridge_canonical(canonical) &&
+        strcmp(draft,canonical)) {
+        memcpy(draft,canonical,121); draft[120]=0; cursor=strlen(draft);
+        owns_draft=true; select_all=false;
+    }
+    {
         if (dirty && lumiose_chat_bridge_command(LUMIOSE_CHAT_SET_DRAFT, 0, draft)) dirty = false;
-        if (send_pending && !dirty && lumiose_chat_bridge_command(LUMIOSE_CHAT_SEND, 0, NULL)) {
+        if(close_pending && !dirty && lumiose_chat_bridge_command(LUMIOSE_CHAT_CLOSE,0,NULL))close_pending=false;
+        else if (send_pending && !dirty && lumiose_chat_bridge_command(LUMIOSE_CHAT_SEND, 0, NULL)) {
             send_pending = false; owns_draft = false; draft[0] = 0; cursor = 0;
         }
     }
+    if(pending_tab>=0 && lumiose_chat_bridge_command(LUMIOSE_CHAT_TAB_SET,pending_tab,NULL))pending_tab=-1;
+    if(s.version>=4)lumiose_chat_bridge_input(LUMIOSE_INLINE_READY | ((!window_edit && s.selection==1 && owns_draft && !close_pending)?LUMIOSE_INLINE_EDITING:0) |
+        (select_all?LUMIOSE_INLINE_SELECT_ALL:0)|(__atomic_load_n(&recipient_hover,__ATOMIC_ACQUIRE)?LUMIOSE_INLINE_RECIPIENT_HOVER:0),(uint32_t)cursor,lumiose_chat_hash(draft));
+    pthread_mutex_lock(&pad_lock);
+    if(lumiose_chat_native_pad_active() && !pad_changed)memcpy(pad_text,draft,121);
+    pthread_mutex_unlock(&pad_lock);
 }
 bool lumiose_chat_native_window_click(unsigned field) {
     LumioseChatSnapshot s;
-    if (!lumiose_chat_bridge_snapshot(&s) || s.version != 2 ||
+    if (!lumiose_chat_bridge_snapshot(&s) || s.version < 2 ||
         !(s.state & LUMIOSE_CHAT_OTHER_WINDOW) || (s.state & (LUMIOSE_CHAT_KEYBOARD | LUMIOSE_CHAT_FIELD_EDIT))) return false;
     if (s.focus_field == field) return lumiose_chat_bridge_command(LUMIOSE_CHAT_EDIT, (int16_t)field, NULL);
     if (field < 7 || field > 9 || s.focus_field < 7 || s.focus_field > 9) return false;
@@ -110,7 +202,7 @@ bool lumiose_chat_native_click(bool send) {
         (s.state & (LUMIOSE_CHAT_KEYBOARD | LUMIOSE_CHAT_OTHER_WINDOW))) return false;
     if (!(s.state & LUMIOSE_CHAT_FOCUSED))
         return !send && lumiose_chat_bridge_command(LUMIOSE_CHAT_FOCUS, 0, NULL);
-    if (s.selection != 1) return false;
+    if (s.selection != 1 && !send) return lumiose_chat_bridge_command(LUMIOSE_CHAT_OPEN_KEYBOARD,0,NULL);
     if (send) {
         if (!focused || !owns_draft || close_pending) return false;
         send_pending = true;
@@ -118,10 +210,11 @@ bool lumiose_chat_native_click(bool send) {
     return true;
 }
 bool lumiose_chat_native_event(const SDL_Event *e) {
+    pad_updates();
     LumioseChatSnapshot s;
     if (!lumiose_chat_bridge_snapshot(&s)) return false;
     bool can_focus = (s.state & LUMIOSE_CHAT_SHOWN) && !(s.state & (LUMIOSE_CHAT_KEYBOARD | LUMIOSE_CHAT_OTHER_WINDOW));
-    bool has_edit = s.version == 2 && (s.state & LUMIOSE_CHAT_FIELD_EDIT) && !(s.state & LUMIOSE_CHAT_KEYBOARD);
+    bool has_edit = s.version >= 2 && (s.state & LUMIOSE_CHAT_FIELD_EDIT) && !(s.state & LUMIOSE_CHAT_KEYBOARD);
     bool has_chat = (s.state & LUMIOSE_CHAT_FOCUSED) && can_focus;
     if ((e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
@@ -129,12 +222,20 @@ bool lumiose_chat_native_event(const SDL_Event *e) {
         if (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && pad_owned[button]) { pad_owned[button] = false; return true; }
         if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             uint64_t bits = input_gamepad_button_bits(button);
+            if(has_chat && s.version>=4 && s.selection==1 && (bits&(1ull<<BIND_A))) {
+                if(!focused || !owns_draft)return true;
+                pthread_mutex_lock(&pad_lock);
+                memcpy(pad_text,draft,121);pad_changed=false;pad_action=0;
+                __atomic_add_fetch(&pad_generation,1,__ATOMIC_ACQ_REL);
+                __atomic_store_n(&pad_keyboard,true,__ATOMIC_RELEASE);
+                pthread_mutex_unlock(&pad_lock);return true;
+            }
             if (has_edit && (bits & ((1ull << BIND_B) | (1ull << BIND_A)))) {
                 if (bits & (1ull << BIND_B)) { dirty = send_pending = false; close_pending = true; }
                 else send_pending = true;
                 pad_owned[button] = true; return true;
             }
-            if (s.version == 2 && !has_edit && !(s.state & LUMIOSE_CHAT_KEYBOARD) &&
+            if (s.version >= 2 && !has_edit && !(s.state & LUMIOSE_CHAT_KEYBOARD) &&
                 s.focus_field >= 2 && s.focus_field <= 13) {
                 int slot = s.focus_field == 2 ? BIND_PLUS :
                            s.focus_field == 7 || s.focus_field == 10 || s.focus_field == 11 ? BIND_Y : BIND_A;
@@ -156,7 +257,7 @@ bool lumiose_chat_native_event(const SDL_Event *e) {
     if (e->type != SDL_EVENT_KEY_DOWN) return false;
     SDL_Scancode k = e->key.scancode;
     if (!has_chat && !has_edit) {
-        if (s.version == 2 && s.focus_field >= 2 && s.focus_field <= 13 &&
+        if (s.version >= 2 && s.focus_field >= 2 && s.focus_field <= 13 &&
             !(s.state & (LUMIOSE_CHAT_KEYBOARD | LUMIOSE_CHAT_FIELD_EDIT)) && !e->key.repeat) {
             int slot = s.focus_field == 2 ? BIND_PLUS :
                        s.focus_field == 7 || s.focus_field == 10 || s.focus_field == 11 ? BIND_Y : BIND_A;
@@ -176,11 +277,11 @@ bool lumiose_chat_native_event(const SDL_Event *e) {
     if (k == SDL_SCANCODE_F1) return false;
     if (k < SDL_SCANCODE_COUNT) key_owned[k] = true;
     if (e->key.repeat && (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER || k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_TAB)) return true;
-    if (k == SDL_SCANCODE_ESCAPE) { dirty = send_pending = false; close_pending = true; return true; }
+    if (k == SDL_SCANCODE_ESCAPE) { if(has_edit)dirty=false; send_pending=false;close_pending=true;return true; }
     if (has_edit && (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER)) { send_pending = true; return true; }
     if (has_edit && (k == SDL_SCANCODE_TAB || k == SDL_SCANCODE_UP || k == SDL_SCANCODE_DOWN ||
                      k == SDL_SCANCODE_PAGEUP || k == SDL_SCANCODE_PAGEDOWN)) return true;
-    if (!has_edit && k == SDL_SCANCODE_END) { lumiose_chat_bridge_command(LUMIOSE_CHAT_NEWEST, 0, NULL); return true; }
+    if (!has_edit && k == SDL_SCANCODE_END && s.selection!=1) { lumiose_chat_bridge_command(LUMIOSE_CHAT_NEWEST, 0, NULL); return true; }
     if (k == SDL_SCANCODE_TAB) { lumiose_chat_bridge_command(LUMIOSE_CHAT_TAB, (e->key.mod & SDL_KMOD_SHIFT) ? -1 : 1, NULL); return true; }
     if (k == SDL_SCANCODE_PAGEUP || k == SDL_SCANCODE_PAGEDOWN) { lumiose_chat_bridge_command(LUMIOSE_CHAT_PAGE, k == SDL_SCANCODE_PAGEUP ? 1 : -1, NULL); return true; }
     if (k == SDL_SCANCODE_UP || k == SDL_SCANCODE_DOWN) { lumiose_chat_bridge_command(LUMIOSE_CHAT_SCROLL, k == SDL_SCANCODE_UP ? 1 : -1, NULL); return true; }

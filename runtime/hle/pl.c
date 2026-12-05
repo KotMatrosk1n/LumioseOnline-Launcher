@@ -189,6 +189,7 @@ static void match_switch_metrics(uint8_t *d, size_t len) {
 
 #define LUMIOSE_UI_FONT_TYPE 0x4c554d49ull
 #define LUMIOSE_UI_ATLAS_TYPE 0x4c554d4aull
+#define LUMIOSE_UI_ITEM_ATLAS_TYPE 0x4c554d4bull
 #define LUMIOSE_UI_ITEM_TYPE 0x4c560000ull
 #define LUMIOSE_UI_MON_TYPE 0x4c570000ull
 #define LUMIOSE_UI_TEST_ANIM_TYPE 0x4c580000ull
@@ -437,7 +438,61 @@ static const Font *lumiose_model_v2(uint64_t type) {
     return &lumiose_ui_model_v2;
 }
 
+// \\\Matroskin///:
+static const char *lumiose_item_directory(void) {
+    const char *directory = getenv("LUMIOSE_UI_ITEMS");
+    return directory && *directory ? directory : getenv("LUMIOSE_UI_ICONS");
+}
+
+static const Font *lumiose_item_atlas(void) {
+    static Font payload;
+    static bool tried;
+    if (tried) return &payload;
+    tried = true;
+    uint16_t cells[LUMIOSE_ITEM_IDS];
+    SDL_Surface *atlas = lumiose_build_item_atlas(lumiose_item_directory(), cells);
+    if (!atlas) return &payload;
+    const uint16_t *aliases = lumiose_item_aliases(lumiose_item_directory());
+    for (unsigned item = 1; item < LUMIOSE_ITEM_IDS; ++item)
+        if (cells[item] == UINT16_MAX && aliases[item]) cells[item] = cells[aliases[item]];
+    const size_t row = (size_t)atlas->w * 4;
+    const size_t size = sizeof(cells) + row * (size_t)atlas->h;
+    uint8_t *mem = hle_alloc(size);
+    if (mem) {
+        memcpy(mem, cells, sizeof(cells));
+        for (int y = 0; y < atlas->h; ++y)
+            memcpy(mem + sizeof(cells) + y * row, (const uint8_t *)atlas->pixels + y * (size_t)atlas->pitch, row);
+        payload.addr = (uint64_t)mem;
+        payload.size = size;
+    }
+    SDL_DestroySurface(atlas);
+    return &payload;
+}
+
+// [Matroskin] Chat font types leave all existing game font requests intact.
 static const Font *font_for(uint64_t type) {
+    if (type == 0x43485443u) {
+        static const Font capability = {.addr = 0, .size = 1};
+        return &capability;
+    }
+    if (type == 0x43485452u || type == 0x43485442u) {
+        static Font chat[2];
+        static bool tried[2];
+        const int weight = type == 0x43485442u;
+        if (!tried[weight]) {
+            tried[weight] = true;
+            char path[4096];
+            const char *windows = getenv("WINDIR");
+            const int n = snprintf(path,sizeof path,"%s/Fonts/%s",windows ? windows : "C:/Windows",weight ? "seguisb.ttf" : "segoeui.ttf");
+            if (n > 0 && (size_t)n < sizeof path) load_lumiose_ui_font(path,&chat[weight]);
+            // [Matroskin] Other hosts use the existing bundled regular and bold faces.
+            if (!chat[weight].addr && rt_resource(weight ? "DejaVuSans-Bold.ttf" : "DejaVuSans.ttf",
+                    weight ? "third_party/fonts/DejaVu/DejaVuSans-Bold.ttf" : "third_party/fonts/DejaVu/DejaVuSans.ttf",path,sizeof path))
+                load_lumiose_ui_font(path,&chat[weight]);
+        }
+        return &chat[weight];
+    }
+
     if (type == LUMIOSE_UI_MODEL_V2_TYPE) {
         static const Font capability = {.addr = 0, .size = LUMIOSE_UI_MODEL_V2_CAPABILITY};
         return &capability;
@@ -560,13 +615,14 @@ static const Font *font_for(uint64_t type) {
         }
         return &lumiose_ui_mon;
     }
+    if (type == LUMIOSE_UI_ITEM_ATLAS_TYPE) return lumiose_item_atlas();
     if ((type & 0xffff0000ull) == LUMIOSE_UI_ITEM_TYPE) {
         const unsigned item = (unsigned)(type & 0xffffu);
         if (!lumiose_ui_item_tried || lumiose_ui_item_id != item) {
             lumiose_ui_item_tried = true;
             lumiose_ui_item_id = item;
             lumiose_ui_item.size = 0;
-            SDL_Surface *image = lumiose_build_item_detail(getenv("LUMIOSE_UI_ICONS"), item);
+            SDL_Surface *image = lumiose_build_item_detail(lumiose_item_directory(), item);
             if (image) {
                 if (!lumiose_ui_item.addr) lumiose_ui_item.addr = (uint64_t)hle_alloc(160 * 160 * 4);
                 if (lumiose_ui_item.addr) {
