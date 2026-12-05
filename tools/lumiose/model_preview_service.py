@@ -236,6 +236,7 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
     session = uuid.uuid4().hex
     process = None
     retry_at = 0.0
+    pause_pending = False
     pending_capture = None
     revision = renderer_fingerprint(renderer)
     try:
@@ -247,31 +248,36 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                 if text.strip() == 'stop':
                     break
                 wanted = parse_request(text)
-            except OSError:
+            except PermissionError:
+                # The last selection remains authoritative while the request is being replaced.
+                time.sleep(0.03)
+                continue
+            except (OSError, UnicodeError):
                 wanted = None
             exited = process is not None and process.poll() is not None
             if exited:
                 write_status(frame_root, active, 'error')
                 if active_output is not None:
-                    active_output[1].unlink(missing_ok=True)
+                    try:
+                        active_output[1].unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 active_output = None
                 pending_capture = None
                 process = None
+                pause_pending = False
+                generation += 1
                 retry_at = time.monotonic() + 5
             should_retry = wanted is not None and (process is None or (active_output is None and retry_at > 0)) and time.monotonic() >= retry_at
             if wanted != active or should_retry:
+                if wanted != active:
+                    generation += 1
                 active = wanted
                 active_output = None
-                generation += 1
                 retry_at = 0.0
-                if wanted is None:
-                    pending_capture = None
-                    if process is not None:
-                        write_control(frame_root)
-                else:
-                    if process is not None:
-                        write_control(frame_root)
-                    pending_capture = None
+                pending_capture = None
+                pause_pending = wanted is None and process is not None
+                if wanted is not None:
                     cell, model, form, gender, shiny = selection_fields(wanted)
                     try:
                         bridge_frame = selection_directory(frame_root, wanted) / 'frame.rgba'
@@ -292,13 +298,8 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                         base = model_path.stem
                         cached_frame = cache / base / (f'preview-v4-{stamp}-{revision}-form{form}-gender{gender}-shiny{shiny}.rgba')
                         frame = output / 'frame.rgba'
-                        if cached_frame.is_file():
-                            if copy_frame(cached_frame, bridge_frame):
-                                write_status(frame_root, wanted, 'ready')
-                        if not cached_frame.is_file():
-                            frame.unlink(missing_ok=True)
-                            pending_capture = (frame, cached_frame)
-                        active_output = (frame, bridge_frame, wanted)
+                        # Commit only after the renderer has received the new selection.
+                        # An old control file is harmless while dispatch is retried.
                         control = write_control(frame_root, model_path, idle_path, output, shiny)
                         if process is None:
                             command = ([str(dotnet), str(renderer)] if renderer.suffix.lower() == '.dll' and dotnet else [str(renderer)])
@@ -306,6 +307,16 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                                                        cwd=renderer.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                             print('Model preview worker started', flush=True)
+                        if cached_frame.is_file():
+                            if copy_frame(cached_frame, bridge_frame):
+                                write_status(frame_root, wanted, 'ready')
+                        if not cached_frame.is_file():
+                            pending_capture = (frame, cached_frame)
+                        active_output = (frame, bridge_frame, wanted)
+                    except PermissionError:
+                        # A Windows reader can briefly block replacement. Keep the static art
+                        # visible and retry the latest selection without restarting the helper.
+                        retry_at = time.monotonic() + 0.15
                     except (OSError, ValueError) as exc:
                         write_status(frame_root, wanted, 'error')
                         active_output = None
@@ -316,6 +327,12 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                             pass
                         print(f'Model {model} form {form} unavailable: {exc}', flush=True)
                         retry_at = time.monotonic() + 5
+            if pause_pending and time.monotonic() >= retry_at:
+                try:
+                    write_control(frame_root)
+                    pause_pending = False
+                except OSError:
+                    retry_at = time.monotonic() + 0.15
             if active_output is not None:
                 rendered, bridge, selection = active_output
                 try:

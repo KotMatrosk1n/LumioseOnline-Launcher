@@ -707,7 +707,20 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
 #define PROMPTS_VERSION "17-menu-mouse-glyphs"
 static std::atomic<bool> g_prompts_busy{false};
 static PlatProc g_prompts_proc;  // (the one left running: a newer rebind ends it and starts over)
-static std::string prompts_stamp(void) {
+
+static std::string prompt_romfs(const std::string &root) {
+    // Match the Z-A loader when both forms are present.
+    const std::string image = root + "/romfs.bin";
+    const std::string folder = root + "/romfs";
+    const bool has_image = file_exists(image) && !is_dir(image);
+    if ((!has_image || file_exists(folder + "/region_common")) &&
+        file_exists(folder + "/arc/data.trpfs") && !is_dir(folder + "/arc/data.trpfs") &&
+        file_exists(folder + "/arc/data.trpfd") && !is_dir(folder + "/arc/data.trpfd"))
+        return folder;
+    return has_image ? image : std::string();
+}
+
+static std::string prompts_stamp(const std::string &romfs) {
     uint64_t h = 0xcbf29ce484222325ull;
     auto mix = [&](const void *p, size_t n) {
         for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
@@ -718,12 +731,19 @@ static std::string prompts_stamp(void) {
     mix(&g_settings.mouse_camera, sizeof g_settings.mouse_camera);
     // An imported/replaced game must regenerate its private resources too, even
     // when bindings did not change. Runtime still verifies the actual source bytes.
-    for (const char *name : {"/romfs.bin", "/exefs/main"}) {
+    auto mix_file_identity = [&](const std::string &path) {
         struct stat sb;
         uint64_t identity[2] = {0, 0};
-        if (!stat((g_root + name).c_str(), &sb)) identity[0] = sb.st_size, identity[1] = sb.st_mtime;
+        if (!stat(path.c_str(), &sb)) identity[0] = sb.st_size, identity[1] = sb.st_mtime;
         mix(identity, sizeof identity);
+    };
+    if (is_dir(romfs)) {
+        mix_file_identity(romfs + "/arc/data.trpfs");
+        mix_file_identity(romfs + "/arc/data.trpfd");
+    } else {
+        mix_file_identity(romfs);
     }
+    mix_file_identity(g_root + "/exefs/main");
     uint8_t build_id[32] = {0};  // NSO build ID: updates with preserved size/mtime must not reuse old assets
     if (FILE *f = fopen((g_root + "/exefs/main").c_str(), "rb")) {
         if (!fseek(f, 0x40, SEEK_SET)) fread(build_id, 1, sizeof build_id, f);
@@ -735,21 +755,21 @@ static std::string prompts_stamp(void) {
     return s;
 }
 // a marker file holding this stamp, and (textures/prompts.tried: "<stamp> <tries>") its count
-static bool prompts_marked(const char *path, int *tries = NULL) {
+static bool prompts_marked(const char *path, const std::string &stamp, int *tries = NULL) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     char v[48] = "";
     int n = 0;
-    bool ok = fscanf(f, "%47s %d", v, &n) >= (tries ? 2 : 1) && prompts_stamp() == v;
+    bool ok = fscanf(f, "%47s %d", v, &n) >= (tries ? 2 : 1) && stamp == v;
     fclose(f);
     if (tries) *tries = ok ? n : 0;
     return ok;
 }
 // A negative preparation is remembered only for this game/helper stamp. An
 // unsupported layout must not make every launch redraw all controller icons.
-static bool xbox_layout_wanted(void) {
+static bool xbox_layout_wanted(const std::string &stamp) {
     int ready = 0;
-    if (!prompts_marked(XBOX_ATTACK_STATUS, &ready)) return true;
+    if (!prompts_marked(XBOX_ATTACK_STATUS, stamp, &ready)) return true;
     if (!ready) return false;
     if (ready != 1) return true;
     uint8_t bytes[XBOX_ATTACK_METADATA_SIZE];
@@ -764,14 +784,19 @@ static bool xbox_layout_wanted(void) {
 }
 // (3 tries: a game closed before zaprompts is done may end it with the process)
 static bool prompts_wanted(void) {
+    const std::string romfs = prompt_romfs(g_root);
+    if (romfs.empty()) return false;
+    const std::string stamp = prompts_stamp(romfs);
     char tool[1100];
     int tries = 0;
-    prompts_marked("textures/prompts.tried", &tries);
+    prompts_marked("textures/prompts.tried", stamp, &tries);
     return rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool) &&
-           file_exists(g_root + "/romfs.bin") && !prompts_marked("textures/prompts/.made") && tries < 3;
+           !prompts_marked("textures/prompts/.made", stamp) && tries < 3;
 }
 // wait: until made (the setup), else started and left running (a boot, a rebind)
 static bool make_prompts(bool wait) {
+    const std::string romfs = prompt_romfs(g_root);
+    if (romfs.empty()) return false;
     char tool[1100];
     if (g_prompts_busy.exchange(true)) return false;
     if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
@@ -781,11 +806,10 @@ static bool make_prompts(bool wait) {
     if (g_prompts_proc && plat_proc_wait(g_prompts_proc, false) < 0) plat_proc_kill(g_prompts_proc);  // (made for old bindings)
     g_prompts_proc = 0;
     mkdir("textures", 0755);
-    std::string stamp = prompts_stamp();
+    const std::string stamp = prompts_stamp(romfs);
     int tries = 0;
-    prompts_marked("textures/prompts.tried", &tries);
+    prompts_marked("textures/prompts.tried", stamp, &tries);
     if (FILE *f = fopen("textures/prompts.tried", "wb")) fprintf(f, "%s %d", stamp.c_str(), tries + 1), fclose(f);
-    std::string romfs = g_root + "/romfs.bin";
     const char *ini = getenv("LARECOMP_SETTINGS");  // (as runtime/settings.c: the bindings the icons name)
     if (!ini || !*ini) ini = "larecomp.ini";
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--settings", ini, "--mods", "mods", "--out", "textures/prompts",
@@ -805,13 +829,15 @@ static bool make_prompts(bool wait) {
 // The Xbox battle layout (only with its option on): zaprompts takes the one battle archive out of the game into
 // mods/_XboxAttackLayout before the game mounts the RomFS. Only that archive, not the icons: a second or two.
 static void xbox_layout_before_play(void) {
-    if (!g_settings.xbox_attack_layout || !xbox_layout_wanted()) return;
+    if (!g_settings.xbox_attack_layout) return;
+    const std::string romfs = prompt_romfs(g_root);
+    if (romfs.empty()) return;
+    const std::string stamp = prompts_stamp(romfs);
+    if (!xbox_layout_wanted(stamp)) return;
     char tool[1100];
-    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool) ||
-        !file_exists(g_root + "/romfs.bin"))
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
     mkdir("textures", 0755);
-    std::string stamp = prompts_stamp(), romfs = g_root + "/romfs.bin";
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--mods", "mods", "--install", stamp.c_str(),
                           "--xbox-attack-layout-only", NULL};
     PlatProc p = plat_spawn(argv, "textures/xbox-layout.log", false);

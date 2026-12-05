@@ -33,7 +33,7 @@ class PreviewSession:
                 self.process.wait(timeout=5)
 
 
-def start(install, game, mod_dir, env):
+def start(install, game, mod_dir, env, *, service=None):
     """Start only when an explicitly packaged helper is present; otherwise return None."""
     # This release supplies the animated renderer for Windows only. Linux keeps Icons.
     if os.name != "nt":
@@ -41,7 +41,7 @@ def start(install, game, mod_dir, env):
         return None
     install, game, mod_dir = Path(install), Path(game), Path(mod_dir)
     renderer = mod_dir / 'model-renderer' / 'UiModelProbe.exe'
-    service = install / 'tools' / 'lumiose' / 'model_preview_service.py'
+    service = Path(service) if service is not None else install / 'tools' / 'lumiose' / 'model_preview_service.py'
     library = install / 'zaprompts' / '_internal' / ('ooz.dll' if os.name == 'nt' else 'libooz.so')
     source = game / 'romfs' / 'arc' / 'data.trpfs'
     if not source.is_file():
