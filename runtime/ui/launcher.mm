@@ -709,7 +709,7 @@ static std::atomic<bool> g_prompts_busy{false};
 static PlatProc g_prompts_proc;  // (the one left running: a newer rebind ends it and starts over)
 
 static std::string prompt_romfs(const std::string &root) {
-    // Match the Z-A loader when both forms are present.
+    // [Matroskin] Use the same precedence as the game loader when both forms exist.
     const std::string image = root + "/romfs.bin";
     const std::string folder = root + "/romfs";
     const bool has_image = file_exists(image) && !is_dir(image);

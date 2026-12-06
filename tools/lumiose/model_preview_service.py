@@ -249,7 +249,7 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                     break
                 wanted = parse_request(text)
             except PermissionError:
-                # The last selection remains authoritative while the request is being replaced.
+                # [Matroskin] The last selection remains authoritative while the request is being replaced.
                 time.sleep(0.03)
                 continue
             except (OSError, UnicodeError):
@@ -298,8 +298,8 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                         base = model_path.stem
                         cached_frame = cache / base / (f'preview-v4-{stamp}-{revision}-form{form}-gender{gender}-shiny{shiny}.rgba')
                         frame = output / 'frame.rgba'
-                        # Commit only after the renderer has received the new selection.
-                        # An old control file is harmless while dispatch is retried.
+                        # [Matroskin] Commit only after the renderer has received the new selection.
+                        # [Matroskin] An old control file is harmless while dispatch is retried.
                         control = write_control(frame_root, model_path, idle_path, output, shiny)
                         if process is None:
                             command = ([str(dotnet), str(renderer)] if renderer.suffix.lower() == '.dll' and dotnet else [str(renderer)])
@@ -314,7 +314,7 @@ def run(request_file, frame_root, source, library, cache, renderer, dotnet=None,
                             pending_capture = (frame, cached_frame)
                         active_output = (frame, bridge_frame, wanted)
                     except PermissionError:
-                        # A Windows reader can briefly block replacement. Keep the static art
+                        # [Matroskin] A Windows reader can briefly block replacement. Keep the static art
                         # visible and retry the latest selection without restarting the helper.
                         retry_at = time.monotonic() + 0.15
                     except (OSError, ValueError) as exc:
