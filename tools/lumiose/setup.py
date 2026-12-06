@@ -8,7 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from platform_paths import WINDOWS, EXECUTABLE, GAME_LIBRARY, MODULE_LIBRARY, ZIG
+from platform_paths import (WINDOWS, EXECUTABLE, GAME_LIBRARY, MODULE_LIBRARY, ZIG,
+                            PREPARED_COMPAT_REVISION, PREPARED_VERSION_SUFFIX)
 import update_compat
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +64,7 @@ def main():
              (work / GAME_LIBRARY, GAME_LIBRARY), (vanilla_id, GAME_LIBRARY + '.id'))
     if compatibility is not None:
         files += compatibility.files
-    version_dir = result['build_id'] + '-' + sha(candidate)[:16]
+    version_dir = result['build_id'] + '-' + sha(candidate)[:16] + PREPARED_VERSION_SUFFIX
     versions = mod / 'versions'
     versions.mkdir(exist_ok=True)
     dest = versions / version_dir
@@ -80,7 +81,7 @@ def main():
     config = {'install': str(install), 'reference': str(reference), 'vanilla': str(vanilla),
               'zig': str(zig), 'cache': str(game / '.gamebuild'), 'server': args.server}
     state = {'build_id': result['build_id'], 'version': result['version'], 'version_dir': version_dir,
-             'compat_revision': 1 if WINDOWS else 2, 'download_hash': seen, 'active_hashes': {name: sha(dest / name) for _, name in files}}
+             'compat_revision': PREPARED_COMPAT_REVISION, 'download_hash': seen, 'active_hashes': {name: sha(dest / name) for _, name in files}}
     (mod / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
     tmp = state_path.with_suffix('.tmp')
     tmp.write_text(json.dumps(state, indent=2) + '\n')
