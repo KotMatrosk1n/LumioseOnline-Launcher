@@ -356,6 +356,9 @@ def main():
     run([py, str(ROOT / 'tools/lumiose/build_module.py')], env, a.work / 'build_module.py.log')
     # [Matroskin] Only the final Windows library needs the guard. Cache the original translation.
     scoped = raid_scope.prepare(a.work, scope) if scope is not None else None
+    if WINDOWS:
+        import animation_safety
+        scoped = animation_safety.prepare(a.work, scoped)
     build_env = dict(env, LUMIOSE_GAME_GEN=str(scoped)) if scoped is not None else env
     run([py, str(ROOT / 'tools/lumiose/build_patched_game.py')], build_env, a.work / 'build_patched_game.py.log')
     version = capture(a.exe, a.game, a.work, staged / 'subsdk9', a.work / MODULE_LIBRARY, a.work / GAME_LIBRARY,
