@@ -78,9 +78,10 @@ def main():
         check=True, timeout=60)
     copy_file(build / 'lasrecomp.dll.a', out / 'build/lasrecomp.dll.a')
     for n in DLLS: copy_file(a.support / n, out / n)
-    for n in ('LICENSE', 'README.md', 'Baloo2-SemiBold.ttf', 'Baloo2-OFL.txt', 'AMD-FSR-LICENSE.md'):
+    for n in ('LICENSE', 'Baloo2-SemiBold.ttf', 'Baloo2-OFL.txt', 'AMD-FSR-LICENSE.md'):
         if (a.support / n).is_file(): copy_file(a.support / n, out / n)
-    copy_file(ROOT / 'README.md', out / 'ZA-Recomp-README.md')
+    for n in ('README.md', 'ZA-Recomp-README.md'):
+        copy_file(ROOT / n, out / n)
     copy_file(ROOT / 'LICENSE', out / 'ZA-Recomp-LICENSE.txt')
     copy_file(ROOT / 'docs/PC-CONTROLS.md', out / 'docs/PC-CONTROLS.md')
     copy_file(ROOT / 'docs/CLAUDE_MOD_UPDATES.md', out / 'docs/CLAUDE_MOD_UPDATES.md')

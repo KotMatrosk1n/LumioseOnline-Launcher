@@ -1,4 +1,4 @@
-# Lumiose Online for ZA Recomp â€” v0.1.38.5 (Windows)
+# Lumiose Online for ZA Recomp v0.1.38.5 (Windows)
 
 ## Title screen crash fix
 
@@ -9,19 +9,20 @@ A game lookup can return no entry just after the title screen. The launcher now 
 - New installation: extract the complete **ZA Recomp** folder into a writable
   location and open **Lumiose Online.exe**. Supply your own Pokemon Legends:
   Z-A game files, update 2.0.2 and DLC. Normal bundled mod setup is included.
-- Existing installation: close the game and use **Update now**, or copy the
-  complete archive over the existing installation, merging folders. Keep your
-  saves, settings, locally generated game code and installed mod data.
+- Upgrading from v0.1.38.4 or earlier: close the game and launcher, then extract
+  the complete archive over the existing installation and merge folders. Leave
+  your saves, settings, locally generated game code and installed mod data in place.
+- Future full launcher updates are available through **Update now** when GitHub
+  has a newer Windows archive.
 - Keep the preparation window open until any required compatibility preparation
   finishes. Saved customized bindings remain; Restore default controls in
   Settings > Controls adopts the documented layout.
 
 ## Upgrade repair
 
-This update forces game-code preparation before the mod is refreshed, fixing
-upgrades where the new runtime could start the rebuilt vanilla game without
-the matching prepared mod. Keep the preparation window open until both steps
-finish. Existing saves, settings and installed mod versions are retained.
+Windows installations that still use an older prepared game library rebuild it
+once with the animation guard. Keep the preparation window open until it
+finishes. Existing saves, settings and installed mod versions are retained.
 
 ## Bundled mod and future updates
 
@@ -33,10 +34,9 @@ The bundled mod SHA-256 is:
 Server-delivered raw mod builds are inspected locally to derive their supported
 ABI, camera query locations and switch-table targets. Build IDs identify cached
 versions and do not require registration. Server-supplied compatibility metadata
-is optional. The original update transport, public server connection and normal
-PC controls remain unchanged. The launcher verifies preparation before activating
-a version and keeps startup output from the current attempt, including the
-runtime log. Earlier attempts cannot supply stale success markers.
+is optional. The signed startup updater can deliver Python launcher files, the
+mod and map packs. The launcher verifies preparation before activating a version
+and keeps startup output from the current attempt, including the runtime log.
 
 ## Native PC controls
 
