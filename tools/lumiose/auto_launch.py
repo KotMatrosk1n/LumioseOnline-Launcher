@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from platform_paths import WINDOWS, EXECUTABLE, GAME_LIBRARY, MODULE_LIBRARY, lock_file
+from platform_paths import (WINDOWS, EXECUTABLE, GAME_LIBRARY, MODULE_LIBRARY,
+                            PREPARED_COMPAT_REVISION, PREPARED_VERSION_SUFFIX, lock_file)
 import update_compat
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,14 +93,18 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
     linux_refresh = not WINDOWS and state.get('compat_revision', 0) < 2
     switch_refresh = (state.get('build_id') == 'c754ba10deedfed696a55010c8dd9131c508a647'
                       and state.get('compat_revision', 0) < 1)
-    refresh = not downloaded and (linux_refresh or switch_refresh or game_rebuild)
-    if refresh:
-        if digest(active_module) != state.get('active_hashes', {}).get('subsdk9'):
-            raise RuntimeError('The active mod failed verification')
-        candidate = active_module
-        current_hash = digest(candidate)
-    try:
-        if downloaded or refresh:
+    # [Matroskin] Refresh an existing Windows install even if its mod and base game IDs stayed the same.
+    windows_refresh = WINDOWS and state.get('compat_revision', 0) < PREPARED_COMPAT_REVISION
+    for downloaded in (True, False) if downloaded else (False,):
+        refresh = not downloaded and (linux_refresh or switch_refresh or game_rebuild or windows_refresh)
+        if not downloaded and not refresh:
+            break
+        if refresh:
+            current_hash = digest(active_module)
+            if current_hash is None or current_hash != state.get('active_hashes', {}).get('subsdk9'):
+                raise RuntimeError('The active mod failed verification')
+            candidate = active_module
+        try:
             print('Refreshing Lumiose compatibility...' if refresh else
                   'A Lumiose update was downloaded. Preparing it for ZA Recomp...', flush=True)
             # Keep all generated files outside the active installation until verified.
@@ -140,7 +145,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
             suffix = ('-volatile2' if linux_refresh else '-switch1') if refresh and not game_rebuild else ''
             if game_rebuild:
                 suffix += '-game-' + digest(id_file)[:12]
-            name = build_id + '-' + current_hash[:16] + suffix
+            name = build_id + '-' + current_hash[:16] + suffix + PREPARED_VERSION_SUFFIX
             target = versions / name
             files = ((work / 'input' / 'exefs' / 'subsdk9', 'subsdk9'),
                      (work / MODULE_LIBRARY, MODULE_LIBRARY), (work / GAME_LIBRARY, GAME_LIBRARY),
@@ -157,7 +162,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
                     if digest(src) != digest(stage / dst): raise RuntimeError('An update file failed verification')
                 os.replace(stage, target)
             state = {'download_hash': baseline if refresh else current_hash, 'build_id': build_id, 'version': version, 'version_dir': name,
-                     'compat_revision': 1 if WINDOWS else 2,
+                     'compat_revision': PREPARED_COMPAT_REVISION,
                      'active_hashes': {dst: digest(target / dst) for _, dst in files}}
             # The pointer is the only active-state change, after all three files exist.
             write_state(state_path, state)
@@ -165,12 +170,16 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
             try: shutil.rmtree(work)
             except OSError: pass  # A leftover build cache is safe to remove later.
             print('Lumiose update prepared and applied.', flush=True)
-    except StaleCandidate as exc:
-        # C1 (11-26): a card mod that is not newer is not an error and not activated: the game starts on the active one.
-        # download_hash records this candidate, so the same bytes are not prepared again on every start.
-        print(str(exc), flush=True)
-        write_state(state_path, dict(state, download_hash=current_hash))
-        shutil.rmtree(work, ignore_errors=True)
+            break
+        except StaleCandidate as exc:
+            if not downloaded:
+                raise
+            # Remember the stale download, then apply any required refresh to the active build.
+            print(str(exc), flush=True)
+            baseline = current_hash
+            state = dict(state, download_hash=baseline)
+            write_state(state_path, state)
+            shutil.rmtree(work, ignore_errors=True)
     version = state.get('version_dir')
     if version:
         if Path(version).name != version: raise RuntimeError('Invalid active update path')

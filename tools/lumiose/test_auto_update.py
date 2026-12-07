@@ -28,7 +28,7 @@ class UpdateTests(unittest.TestCase):
         self.download.write_bytes(b'old download')
         self.state = self.mod / 'update-state.json'
         self.initial = {'build_id': 'a' * 40, 'version': [1, 3, 9, 1], 'download_hash': launcher.digest(self.download),
-                        'compat_revision': 1 if launcher.WINDOWS else 2,
+                        'compat_revision': launcher.PREPARED_COMPAT_REVISION,
                         'active_hashes': {n: launcher.digest(self.mod / n)
                                           for n in ('subsdk9', launcher.MODULE_LIBRARY, launcher.GAME_LIBRARY)}}
         launcher.write_state(self.state, self.initial)
@@ -137,7 +137,7 @@ class UpdateTests(unittest.TestCase):
         with patch.object(launcher.subprocess, 'run', side_effect=prepare) as run, patch.object(launcher.subprocess, 'Popen'):
             launcher.launch(self.config)
             state = json.loads(self.state.read_text())
-            self.assertEqual(state['compat_revision'], 1 if launcher.WINDOWS else 2)
+            self.assertEqual(state['compat_revision'], launcher.PREPARED_COMPAT_REVISION)
             self.assertTrue(state['version_dir'].endswith('-switch1' if launcher.WINDOWS else '-volatile2'))
             launcher.launch(self.config)
             self.assertEqual(run.call_count, 1)

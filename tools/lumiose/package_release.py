@@ -63,6 +63,11 @@ def main():
     check = subprocess.run([str(prompt_dir / 'zaprompts.exe'), '--prompt-schema'], capture_output=True, text=True, timeout=30)
     if check.returncode or check.stdout.strip() != 'ZAPromptSchema 17':
         raise RuntimeError('Rebuild the current prompt helper and pass --zaprompts')
+    # [Matroskin] A helper can report the prompt schema while its portrait decoder is missing.
+    decoder = subprocess.run([str(prompt_dir / 'zaprompts.exe'), '--artwork-decoder-check'],
+                             capture_output=True, text=True, timeout=30)
+    if decoder.returncode or decoder.stdout.strip() != 'BC7 artwork decoder ready':
+        raise RuntimeError('Rebuild the Windows artwork helper with tools/lumiose/build_zaprompts.py')
     for n in ('lasrecomp.exe', 'Lumiose Online.exe', 'lasrecomp.dll.a'):
         copy_file(build / n, out / n)
     # [Matroskin] Build the logo worker beside the launcher because the runtime resolves it from the executable directory.
