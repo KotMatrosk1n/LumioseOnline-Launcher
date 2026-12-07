@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-REPO = 'TheMagnumChad/PokeZ-ARecomp-Online'
+REPO = 'flakRatty3/ZA-Launcher'
 ASSET = 'Lumiose-Online-linux-experimental.zip'
 PREFIX = 'Lumiose Online Linux/'
 MAX_BYTES = 4 * 1024**3
@@ -170,7 +170,7 @@ def install(root, archive, fail_after=None):
 
 
 def download_release(tag, dest):
-    if not re.fullmatch(r'v\d+\.\d+\.\d+', tag): raise RuntimeError('Invalid release tag')
+    if not re.fullmatch(r'v[0-9]+(?:\.[0-9]+){2,3}', tag): raise RuntimeError('Invalid release tag')
     headers = {'User-Agent': 'Lumiose-Online-Linux-Updater', 'Accept': 'application/vnd.github+json'}
     req = urllib.request.Request(f'https://api.github.com/repos/{REPO}/releases/tags/{tag}', headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r: release = json.load(r)

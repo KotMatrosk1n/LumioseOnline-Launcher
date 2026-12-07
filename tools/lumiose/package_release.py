@@ -23,6 +23,12 @@ APPROVED_BUNDLED_MODS = {
             'ea3373963a6032742895e9d15128388a67df2ac1000000000000000000000000',
         'ccf73f151ec203f39cb0f2e49828d046aa699d83273b3c7edb4e9a5f2a3b5786':
             '0124d3f6a48e67fefaa3ab4145bf24c26c42c3ff000000000000000000000000',
+        # 11-26: 1.5.9 build 10 (unified update dry build), Eden subsdk9, sha256 b3ac92e4...; build id a91226fb...
+        'b3ac92e42ecba18cff8d7dbc67aa399ee88a375543a8fbb7c449e8d8a9ec0634':
+            'a91226fb954291c508876532e810b660dd26dea7000000000000000000000000',
+        # 11-26: 1.5.9 build 10 launcher release (release/1.5.9r10l, U3 ReadOnce build), Eden subsdk9, sha256 450305e8...
+        '450305e892789cf2294505efefbaeef0ad34cee8fca3c4a51974eb694277e353':
+            '0732d8e8cec80a2cbc29acfcbb83d271c8d239dd000000000000000000000000',
     },
 }
 
@@ -57,6 +63,11 @@ def main():
     check = subprocess.run([str(prompt_dir / 'zaprompts.exe'), '--prompt-schema'], capture_output=True, text=True, timeout=30)
     if check.returncode or check.stdout.strip() != 'ZAPromptSchema 17':
         raise RuntimeError('Rebuild the current prompt helper and pass --zaprompts')
+    # [Matroskin] A helper can report the prompt schema while its portrait decoder is missing.
+    decoder = subprocess.run([str(prompt_dir / 'zaprompts.exe'), '--artwork-decoder-check'],
+                             capture_output=True, text=True, timeout=30)
+    if decoder.returncode or decoder.stdout.strip() != 'BC7 artwork decoder ready':
+        raise RuntimeError('Rebuild the Windows artwork helper with tools/lumiose/build_zaprompts.py')
     for n in ('lasrecomp.exe', 'Lumiose Online.exe', 'lasrecomp.dll.a'):
         copy_file(build / n, out / n)
     # [Matroskin] Build the logo worker beside the launcher because the runtime resolves it from the executable directory.
@@ -67,12 +78,13 @@ def main():
         check=True, timeout=60)
     copy_file(build / 'lasrecomp.dll.a', out / 'build/lasrecomp.dll.a')
     for n in DLLS: copy_file(a.support / n, out / n)
-    for n in ('LICENSE', 'README.md', 'Baloo2-SemiBold.ttf', 'Baloo2-OFL.txt', 'AMD-FSR-LICENSE.md'):
+    for n in ('LICENSE', 'Baloo2-SemiBold.ttf', 'Baloo2-OFL.txt', 'AMD-FSR-LICENSE.md'):
         if (a.support / n).is_file(): copy_file(a.support / n, out / n)
-    copy_file(ROOT / 'README.md', out / 'ZA-Recomp-README.md')
+    for n in ('README.md', 'ZA-Recomp-README.md'):
+        copy_file(ROOT / n, out / n)
     copy_file(ROOT / 'LICENSE', out / 'ZA-Recomp-LICENSE.txt')
     copy_file(ROOT / 'docs/PC-CONTROLS.md', out / 'docs/PC-CONTROLS.md')
-    copy_file(ROOT / 'CLAUDE_MOD_UPDATES.md', out / 'docs/CLAUDE_MOD_UPDATES.md')
+    copy_file(ROOT / 'docs/CLAUDE_MOD_UPDATES.md', out / 'docs/CLAUDE_MOD_UPDATES.md')
     for n in ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'):
         copy_file(ROOT / 'third_party/fonts/DejaVu' / n, out / n)
     copy_file(ROOT / 'third_party/fonts/DejaVu/LICENSE', out / 'DejaVu-LICENSE.txt')
@@ -112,7 +124,7 @@ def main():
     shutil.copytree(a.python / 'Lib', out / 'python/Lib', ignore=shutil.ignore_patterns(
         'site-packages', '__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'venv'))
     shutil.copytree(a.deps, out / 'python-deps', ignore=shutil.ignore_patterns('__pycache__'))
-    copy_file(ROOT / 'LUMIOSE-RELEASE.md', out / 'READ ME - Lumiose Online.md')
+    copy_file(ROOT / 'READ ME - Lumiose Online.md', out / 'READ ME - Lumiose Online.md')
     forbidden = {'.nsp', '.xci', '.nca', '.nso'}
     for f in out.rglob('*'):
         if not f.is_file(): continue

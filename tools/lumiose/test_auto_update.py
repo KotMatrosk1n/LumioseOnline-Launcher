@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -27,13 +28,19 @@ class UpdateTests(unittest.TestCase):
         self.download.write_bytes(b'old download')
         self.state = self.mod / 'update-state.json'
         self.initial = {'build_id': 'a' * 40, 'version': [1, 3, 9, 1], 'download_hash': launcher.digest(self.download),
-                        'compat_revision': 1 if launcher.WINDOWS else 2,
+                        'compat_revision': launcher.PREPARED_COMPAT_REVISION,
                         'active_hashes': {n: launcher.digest(self.mod / n)
                                           for n in ('subsdk9', launcher.MODULE_LIBRARY, launcher.GAME_LIBRARY)}}
         launcher.write_state(self.state, self.initial)
         self.config = self.root / 'config.json'
         self.config.write_text(json.dumps({'install': str(self.install), 'reference': 'ref', 'vanilla': 'vanilla',
                                            'zig': 'zig', 'cache': 'cache', 'server': 'example:1'}))
+        # These tests use dummy module bytes to exercise state and preparation scheduling.
+        # The real NSO and compatibility profile validation are tested separately.
+        def candidate_info(path):
+            sha256 = launcher.digest(path)
+            return {'download_sha256': sha256, 'base_sha256': sha256}
+        self.enterContext(patch.object(launcher.update_compat, 'read_candidate', side_effect=candidate_info))
 
     def tearDown(self): self.tmp.cleanup()
 
@@ -136,8 +143,9 @@ class UpdateTests(unittest.TestCase):
         with patch.object(launcher.subprocess, 'run', side_effect=prepare) as run, patch.object(launcher.subprocess, 'Popen'):
             launcher.launch(self.config)
             state = json.loads(self.state.read_text())
-            self.assertEqual(state['compat_revision'], 1 if launcher.WINDOWS else 2)
-            self.assertTrue(state['version_dir'].endswith('-switch1' if launcher.WINDOWS else '-volatile2'))
+            self.assertEqual(state['compat_revision'], launcher.PREPARED_COMPAT_REVISION)
+            expected_suffix = '-switch1' + launcher.PREPARED_VERSION_SUFFIX if launcher.WINDOWS else '-volatile2'
+            self.assertTrue(state['version_dir'].endswith(expected_suffix))
             launcher.launch(self.config)
             self.assertEqual(run.call_count, 1)
 
@@ -180,11 +188,47 @@ class UpdateTests(unittest.TestCase):
             staged.write_bytes(self.download.read_bytes())
             (work / 'prepared.json').write_text(json.dumps({'build_id': 'b' * 40, 'version': [1, 3, 8, 0]}))
             return type('Result', (), {'returncode': 0})()
+        # 11-26 C1: a card mod that is not newer is not an error. The active mod keeps running, and only the
+        # candidate's hash is recorded so the same bytes are not prepared again on every start.
         with patch.object(launcher.subprocess, 'run', side_effect=prepare), patch.object(launcher.subprocess, 'Popen') as launch:
-            with self.assertRaisesRegex(RuntimeError, 'not newer'):
-                launcher.launch(self.config)
-            launch.assert_not_called()
-            self.assertEqual(json.loads(self.state.read_text()), self.initial)
+            launcher.launch(self.config)
+            launch.assert_called_once()
+            after = json.loads(self.state.read_text())
+            self.assertEqual(after['download_hash'], hashlib.sha256(self.download.read_bytes()).hexdigest())
+            self.assertEqual({k: v for k, v in after.items() if k != 'download_hash'},
+                             {k: v for k, v in self.initial.items() if k != 'download_hash'})
+
+    @unittest.skipUnless(launcher.WINDOWS, 'Windows compatibility revision')
+    def test_old_download_still_refreshes_the_windows_library_once(self):
+        self.initial['compat_revision'] = 1
+        launcher.write_state(self.state, self.initial)
+        self.download.write_bytes(b'older download')
+        active = self.mod / 'subsdk9'
+        candidates = []
+
+        def prepare(cmd, **kwargs):
+            candidate = Path(cmd[cmd.index('--candidate') + 1])
+            candidates.append(candidate)
+            work = Path(cmd[cmd.index('--work') + 1])
+            staged = work / 'input/exefs/subsdk9'
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(candidate.read_bytes())
+            version = [1, 3, 8, 0] if candidate == self.download else self.initial['version']
+            (work / 'prepared.json').write_text(json.dumps({'build_id': self.initial['build_id'], 'version': version}))
+            (work / launcher.MODULE_LIBRARY).write_bytes(b'translated module')
+            (work / launcher.GAME_LIBRARY).write_bytes(b'guarded game library')
+            return type('Result', (), {'returncode': 0})()
+
+        with patch.object(launcher.subprocess, 'run', side_effect=prepare):
+            launcher.launch(self.config, prepare_only=True)
+            updated = json.loads(self.state.read_text())
+            launcher.launch(self.config, prepare_only=True)
+            self.assertEqual(candidates, [self.download, active])
+            self.assertEqual(updated, json.loads(self.state.read_text()))
+        self.assertEqual(updated['download_hash'], launcher.digest(self.download))
+        self.assertEqual(updated['compat_revision'], launcher.PREPARED_COMPAT_REVISION)
+        self.assertTrue(updated['version_dir'].endswith('-win3'))
+        self.assertEqual(updated['active_hashes']['subsdk9'], self.initial['active_hashes']['subsdk9'])
 
 
 if __name__ == '__main__': unittest.main()

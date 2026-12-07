@@ -1,7 +1,14 @@
 """Package fresh Linux build outputs as a existing-install UI update compatible with the Linux updater. No mod/game inputs."""
 import argparse, hashlib, json, os, stat, zipfile
 from pathlib import Path
-HELPERS = ('auto_launch.py', 'auto_prepare.py', 'build_module.py', 'build_patched_game.py', 'entry.py', 'fast_retarget.py', 'find_hook_entries.py', 'game_ui_font.py', 'game_ui_icons.py', 'game_ui_items.py', 'game_ui_model_catalog.py', 'game_ui_models.py', 'generate_patched.py', 'linux_launcher_update.py', 'model_preview_launcher.py', 'model_preview_service.py', 'optimize_camera_139.py', 'platform_paths.py', 'prepare_patched_modules.py', 'preserve_name_139.py', 'setup.py', 'switch_tables.py')
+HELPERS = (
+    'auto_launch.py', 'auto_prepare.py', 'binary_compat.py', 'boot.py', 'build_module.py', 'build_patched_game.py',
+    'entry.py', 'fast_retarget.py', 'find_hook_entries.py', 'game_ui_font.py', 'game_ui_icons.py',
+    'game_ui_items.py', 'game_ui_model_catalog.py', 'game_ui_models.py', 'generate_patched.py',
+    'launcher_app.py', 'linux_launcher_update.py', 'model_preview_launcher.py', 'model_preview_service.py',
+    'native_compat.py', 'optimize_camera_139.py', 'platform_paths.py', 'prepare_patched_modules.py',
+    'preserve_name_139.py', 'raid_scope.py', 'selfupdate.py', 'setup.py', 'switch_tables.py', 'update_compat.py',
+)
 FORBIDDEN = {'.nso','.nsp','.xci','.nca','.trmdl','.trmsh','.trmbf','.trskl','.trmtr','.tracm','.tranm','.bntx'}
 # pip includes Windows launchers for creating Windows console scripts. They are
 # unused by the Linux runtime; do not weaken the rejection of other PE files.

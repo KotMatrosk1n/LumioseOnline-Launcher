@@ -27,7 +27,7 @@ def compile_one(src):
     args = [zig, 'cc', '-O0', '-g0', '-fno-sanitize=all', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', *(['-mcpu=x86_64_v2'] if old_cpu_build() else []), '-DLUMIOSE_TEST_CODE',
             '-I', str(source / 'runtime'), '-c', str(src), '-o', str(out)]
     if not WINDOWS: args[2:2] = ['-fPIC', '-DGUEST_VOLATILE', '-target', 'x86_64-linux-gnu']
-    result = subprocess.run(args, env=env, capture_output=True, text=True)
+    result = subprocess.run(args, env=env, capture_output=True, text=True, errors='replace')
     if result.returncode:
         raise RuntimeError(f'{src.name}: {result.stderr}')
     return out
@@ -42,6 +42,6 @@ if WINDOWS:
            *map(str, objects), str(source / 'build' / 'lasrecomp.dll.a')]
 else:
     cmd = [zig, 'cc', '-target', 'x86_64-linux-gnu', '-shared', '-o', str(output), *map(str, objects)]
-result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+result = subprocess.run(cmd, env=env, capture_output=True, text=True, errors='replace')
 print(result.stderr)
 sys.exit(result.returncode)

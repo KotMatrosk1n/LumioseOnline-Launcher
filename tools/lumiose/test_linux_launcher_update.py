@@ -12,8 +12,24 @@ from unittest.mock import patch
 import linux_launcher_update as update
 
 
-@unittest.skipIf(os.name == 'nt', 'Linux installation and symbolic-link semantics')
+
+
 class LinuxLauncherUpdateTests(unittest.TestCase):
+    # Windows runs these too. Creating a symbolic link needs a privilege some accounts lack (Developer Mode or admin); the
+    # two cases that build one skip with that reason there, instead of erroring.
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as probe:
+            try:
+                os.symlink(probe, os.path.join(probe, 'link'), target_is_directory=True)
+                cls.symlinks = True
+            except (OSError, NotImplementedError):
+                cls.symlinks = False
+
+    def need_symlinks(self):
+        if not self.symlinks:
+            self.skipTest('this account may not create symbolic links (Windows needs Developer Mode or administrator)')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name) / 'install'
@@ -50,6 +66,7 @@ class LinuxLauncherUpdateTests(unittest.TestCase):
                 z.writestr(info, target)
 
     def test_install_preserves_player_data_and_symlinks(self):
+        self.need_symlinks()
         self.package({'usr/lib/libexample.so.1': b'library', 'usr/bin/lumiose/subsdk9': b'release mod'},
                      {'usr/lib/libexample.so': 'libexample.so.1'})
         update.install(self.root, self.archive)
@@ -100,6 +117,7 @@ class LinuxLauncherUpdateTests(unittest.TestCase):
         self.assertEqual((self.root / 'usr/bin/save/main').read_bytes(), b'player save')
 
     def test_rejects_symlink_in_existing_parent(self):
+        self.need_symlinks()
         outside = Path(self.temp.name) / 'outside'
         outside.mkdir()
         (self.root / 'usr/bin/tools').symlink_to(outside, target_is_directory=True)
@@ -110,7 +128,7 @@ class LinuxLauncherUpdateTests(unittest.TestCase):
 
     def test_release_download_checks_asset_size_and_digest(self):
         payload = b'archive bytes'
-        tag = 'v1.2.3'
+        tag = 'v0.1.38.6'
         asset = {'name': update.ASSET, 'size': len(payload), 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest(),
                  'browser_download_url': f'https://github.com/{update.REPO}/releases/download/{tag}/{update.ASSET}'}
         release = {'tag_name': tag, 'draft': False, 'prerelease': False, 'assets': [asset]}

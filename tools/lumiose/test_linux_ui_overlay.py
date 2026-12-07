@@ -1,5 +1,7 @@
 """Asset-free Linux UI package regression checks."""
 import tempfile
+import subprocess
+import sys
 import unittest
 import zipfile
 from pathlib import Path
@@ -35,6 +37,21 @@ class LinuxOverlayTests(unittest.TestCase):
             self.assertFalse(any(name.endswith('.exe') for name in names))
             self.assertIn('Lumiose Online Linux/Lumiose Online', names)
             self.assertIn('Lumiose Online Linux/usr/bin/lasrecomp', names)
+
+    def test_existing_install_overlay_contains_the_boot_and_preparation_modules(self):
+        source = Path(__file__).resolve().parents[2]
+        overlay.package(source, self.build, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            archive.extractall(self.base)
+        tools = self.base / 'Lumiose Online Linux/usr/bin/tools/lumiose'
+        self.assertTrue((tools / 'binary_compat.py').is_file())
+        self.assertTrue((tools / 'native_compat.py').is_file())
+        subprocess.run(
+            [sys.executable, '-I', '-B', '-c',
+             'import sys; sys.path.insert(0, sys.argv[1]); import entry, launcher_app, selfupdate, update_compat',
+             str(tools)],
+            cwd=tools, check=True,
+        )
 
     def test_unknown_pe_still_rejected(self):
         self.put(self.build / 'ui-python/unexpected.exe', b'MZ synthetic executable')
