@@ -53,7 +53,7 @@ def prepared_mod_transition_allowed(version, state, *, refresh, downloaded,
     return False
 
 
-def launch(config_path, prepare_only=False):
+def launch(config_path, prepare_only=False, *, check_updates=True):
     cfg = json.loads(config_path.read_text(encoding='utf-8'))
     install = Path(cfg['install']).resolve()
     game = install / 'extracted'
@@ -228,8 +228,9 @@ def launch(config_path, prepare_only=False):
     for key in ('LARECOMP_NO_LAUNCHER', 'LARECOMP_HIDDEN', 'LUMIOSE_TEST_OFFLINE_CAPTURE',
                 'LUMIOSE_TEST_DUMP', 'LUMIOSE_TEST_DROP_FILE'):
         env.pop(key, None)
-    # The launcher's own update check is off for the game: selfupdate.py (the Python layer) is the only updater.
-    env['LARECOMP_NO_UPDATE_CHECK'] = '1'
+    # The native Update button installs a full runtime release. The Python updater handles Lumiose content.
+    if not check_updates:
+        env['LARECOMP_NO_UPDATE_CHECK'] = '1'
     if not prepare_only:
         preview = None
         try:

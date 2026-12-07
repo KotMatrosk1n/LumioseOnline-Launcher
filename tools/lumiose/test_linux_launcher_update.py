@@ -128,7 +128,7 @@ class LinuxLauncherUpdateTests(unittest.TestCase):
 
     def test_release_download_checks_asset_size_and_digest(self):
         payload = b'archive bytes'
-        tag = 'v1.2.3'
+        tag = 'v0.1.38.6'
         asset = {'name': update.ASSET, 'size': len(payload), 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest(),
                  'browser_download_url': f'https://github.com/{update.REPO}/releases/download/{tag}/{update.ASSET}'}
         release = {'tag_name': tag, 'draft': False, 'prerelease': False, 'assets': [asset]}

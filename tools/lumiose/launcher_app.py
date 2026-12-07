@@ -114,6 +114,7 @@ def main():
         raise boot.PlayerError('Lumiose could not read %s (%s). Close other programs and start again.' % (revision.name, exc)) from exc
     log_event(f'Launcher started; initial setup required: {first_setup}; game-code revision check required: {current_revision != GAME_CODE_REVISION}')
     channel = selfupdate.read_channel(ROOT, log_event)
+    check_updates = channel not in ('off', 'test')
     if not (mod / 'channel.txt').exists() and selfupdate.saved_channel(ROOT) not in (None, 'live'):
         print('lumiose/channel.txt is missing: updates are back on (channel live). Write off or test in that file to stop them.', flush=True)
     if channel in ('off', 'test'):
@@ -150,6 +151,7 @@ def main():
             env = os.environ.copy()
             env['LARECOMP_DATA_ROOT'] = str(ROOT)
             env['LUMIOSE_FIRST_SETUP'] = '1'
+            env['LARECOMP_NO_UPDATE_CHECK'] = '1'
             for key in ('LUMIOSE_TEST_MODULE', 'LUMIOSE_TEST_LIBRARY', 'LARECOMP_GAME_LIB',
                         'LARECOMP_NO_LAUNCHER', 'LUMIOSE_TEST_OFFLINE_CAPTURE'):
                 env.pop(key, None)
@@ -191,7 +193,7 @@ def main():
     # From here a closed window or a failed preparation is the player's: it never rolls the launcher back.
     boot.set_phase(ROOT, 'prepare')
     try:
-        launch(config, prepare_only=prepare_only)
+        launch(config, prepare_only=prepare_only, check_updates=check_updates)
     except Exception as exc:
         raise boot.PlayerError('Lumiose could not be prepared or started: %s' % exc) from exc
     log_event('Lumiose preparation completed; launcher started')

@@ -31,6 +31,7 @@ class EntryTests(unittest.TestCase):
                 calls.append(command)
                 if len(calls) == 1:
                     self.assertEqual(kwargs['env']['LUMIOSE_FIRST_SETUP'], '1')
+                    self.assertEqual(kwargs['env']['LARECOMP_NO_UPDATE_CHECK'], '1')
                     (root / 'extracted' / (entry.GAME_LIBRARY + '.id')).write_text('game-id')
                     Path(kwargs['env']['LUMIOSE_SETUP_DONE']).write_text('ready')
                 else:
@@ -83,6 +84,28 @@ class EntryTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'not completed'): entry.main()
                     launch.assert_not_called()
                     self.assertFalse((root / 'lumiose/launcher-code-revision.txt').exists())
+            finally:
+                os.chdir(cwd)
+
+    def test_native_updates_follow_the_release_channel(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ):
+            root = Path(temp)
+            mod = root / 'lumiose'
+            mod.mkdir()
+            config = mod / 'config.json'
+            config.write_text(json.dumps({'server': '127.0.0.1:1'}), encoding='utf-8')
+            (mod / 'update-state.json').write_text('{}', encoding='utf-8')
+            (mod / 'launcher-code-revision.txt').write_text(entry.GAME_CODE_REVISION, encoding='utf-8')
+            try:
+                with patch.object(entry, 'ROOT', root), patch.object(entry, 'check_game_version'), \
+                     patch.object(entry.selfupdate, 'run', return_value=Result()), patch.object(entry, 'launch') as launch:
+                    for channel in ('live', 'beta', 'test', 'off'):
+                        with self.subTest(channel=channel):
+                            launch.reset_mock()
+                            (mod / 'channel.txt').write_text(channel, encoding='utf-8')
+                            entry.main()
+                            launch.assert_called_once_with(config, prepare_only=False, check_updates=channel in ('live', 'beta'))
             finally:
                 os.chdir(cwd)
 
