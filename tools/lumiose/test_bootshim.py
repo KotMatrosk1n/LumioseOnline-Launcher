@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 
+import boot
 import selfupdate as su
 import test_selfupdate as ts  # Site, release(), TEST_N_HEX
 
@@ -128,6 +129,26 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(self.launcher(), BAD_CRASH)
         self.assertFalse((self.root / 'lumiose/launcher-state.json').exists())
+
+    def test_a_preparation_failure_rolls_back_after_one_retry(self):
+        broken = stub('    boot.set_phase(Path(__file__).resolve().parents[2], "prepare")\n'
+                      '    raise boot.PreparationError("could not prepare")\n')
+        self.update(1, broken)
+        result = self.shim()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'could not prepare', result.stderr)
+        self.assertEqual(self.launcher(), broken)
+        self.assert_rolled_back_and_good(self.shim(), 1)
+
+    def test_cancelling_setup_repeatedly_keeps_the_update(self):
+        cancelled = stub('    raise boot.PlayerError("setup cancelled")\n')
+        self.update(1, cancelled)
+        for _ in range(boot.HEALTHY_STARTS_FAILED + 1):
+            result = self.shim()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b'setup cancelled', result.stderr)
+        self.assertEqual(self.launcher(), cancelled)
+        self.assertNotIn('preparation_failures', boot.pending(self.root))
 
     # ----- the good cases and the stable rules -----
 

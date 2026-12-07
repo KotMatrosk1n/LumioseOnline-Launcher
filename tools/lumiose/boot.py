@@ -29,7 +29,7 @@ WORK_REL = 'lumiose/launcher-update'
 STATE_REL = 'lumiose/launcher-state.json'
 LOG_REL = 'logs/lumiose-launch.log'
 STABLE_FILES = ('tools/lumiose/entry.py', 'tools/lumiose/boot.py')   # never replaced by an update
-HEALTHY_STARTS_FAILED = 2          # starts that die before the game is being prepared, before a rollback
+HEALTHY_STARTS_FAILED = 2          # consecutive early exits or reported preparation failures before rollback
 BAD_SEQ_RETRY_SECONDS = 24 * 3600  # a blacklisted launcher seq is tried again after a day
 NEUTRAL_LIMIT = 8                  # NEUTRAL starts ...
 NEUTRAL_SECONDS = 3 * 24 * 3600    # ... over this long, with no HEALTHY start, roll the update back
@@ -49,11 +49,15 @@ RUNTIME_READ_PAUSE = 0.5
 
 
 class PlayerError(RuntimeError):
-    """A player-side problem: game files, a closed window, a prepare error. Never a rollback."""
+    """Setup needs user input or the player cancelled. Never a rollback."""
 
 
 class LauncherFault(RuntimeError):
     """The new launcher could not verify its own update path before the game started. Rolls back."""
+
+
+class PreparationError(RuntimeError):
+    """Preparation or process startup failed. Roll back a waiting update after repeated failures."""
 
 
 class BootError(RuntimeError):
@@ -257,15 +261,27 @@ def rollback(root, reason: str) -> bool:
 
 
 def count_start(root) -> bool:
-    """Count a start against a waiting update. Starts that died while the game was being prepared are not counted."""
+    """Count early exits separately from cancellations and interrupted preparations."""
     record = pending(root)
-    if record is None or record.get('phase') == 'prepare':
+    if record is None:
         return False
-    if record.get('attempts', 0) >= HEALTHY_STARTS_FAILED:
+    attempts = 0 if record.get('phase') in ('prepare', 'player') else record.get('attempts', 0)
+    if attempts >= HEALTHY_STARTS_FAILED:
         return rollback(root, 'died twice before the game was prepared')
-    record['attempts'] = record.get('attempts', 0) + 1
+    record.update(phase='startup', attempts=attempts + 1)
     _write(_work(root) / 'pending.json', record)
     return False
+
+
+def note_preparation_failure(root) -> bool:
+    """Return true when a pending update has failed preparation enough times to roll back."""
+    record = pending(root)
+    if record is None:
+        return False
+    failures = record.get('preparation_failures', 0) + 1
+    record.update(phase='prepare', preparation_failures=failures)
+    _write(_work(root) / 'pending.json', record)
+    return failures >= HEALTHY_STARTS_FAILED
 
 
 def set_phase(root, phase: str) -> None:
@@ -295,6 +311,7 @@ def note_neutral(root) -> bool:
             first = now
         count = record.get('neutral', 0) + 1
         record.update(neutral=count, neutral_since=first)
+        record.pop('preparation_failures', None)
         _write(_work(root) / 'pending.json', record)
         if count >= NEUTRAL_LIMIT and now - first >= NEUTRAL_SECONDS:
             return rollback(root, 'never verified: %d starts over %d days' % (count, (now - first) // 86400))

@@ -83,7 +83,7 @@ def main():
     copy_file(ROOT / 'README.md', out / 'ZA-Recomp-README.md')
     copy_file(ROOT / 'LICENSE', out / 'ZA-Recomp-LICENSE.txt')
     copy_file(ROOT / 'docs/PC-CONTROLS.md', out / 'docs/PC-CONTROLS.md')
-    copy_file(ROOT / 'CLAUDE_MOD_UPDATES.md', out / 'docs/CLAUDE_MOD_UPDATES.md')
+    copy_file(ROOT / 'docs/CLAUDE_MOD_UPDATES.md', out / 'docs/CLAUDE_MOD_UPDATES.md')
     for n in ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'):
         copy_file(ROOT / 'third_party/fonts/DejaVu' / n, out / n)
     copy_file(ROOT / 'third_party/fonts/DejaVu/LICENSE', out / 'DejaVu-LICENSE.txt')
@@ -123,7 +123,7 @@ def main():
     shutil.copytree(a.python / 'Lib', out / 'python/Lib', ignore=shutil.ignore_patterns(
         'site-packages', '__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'venv'))
     shutil.copytree(a.deps, out / 'python-deps', ignore=shutil.ignore_patterns('__pycache__'))
-    copy_file(ROOT / 'LUMIOSE-RELEASE.md', out / 'READ ME - Lumiose Online.md')
+    copy_file(ROOT / 'READ ME - Lumiose Online.md', out / 'READ ME - Lumiose Online.md')
     forbidden = {'.nsp', '.xci', '.nca', '.nso'}
     for f in out.rglob('*'):
         if not f.is_file(): continue

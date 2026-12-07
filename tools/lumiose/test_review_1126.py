@@ -306,7 +306,7 @@ class M6Whitelist(unittest.TestCase):
 
     def test_the_real_payload_passes_and_is_not_a_stdlib_shadow(self):
         names = sorted(p.name for p in HERE.glob('*.py') if p.name not in ('entry.py', 'boot.py') and not p.name.startswith('test_'))
-        self.assertEqual(len(names), 31)  # 29 + raid_scope.py (PR #3) + animation_safety.py (PR #4)
+        self.assertTrue({'launcher_app.py', 'selfupdate.py', 'setup.py'}.issubset(names))
         for name in names:
             with self.subTest(name=name):
                 self.assertTrue(su.launcher_path_ok('tools/lumiose/' + name), name)

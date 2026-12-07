@@ -9,6 +9,7 @@ import sys
 import tempfile
 from platform_paths import (WINDOWS, EXECUTABLE, GAME_LIBRARY, MODULE_LIBRARY,
                             PREPARED_COMPAT_REVISION, PREPARED_VERSION_SUFFIX, lock_file)
+from boot import PlayerError
 import update_compat
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,12 +63,12 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
     state_path = mod_dir / 'update-state.json'
     candidate = install / 'save' / 'sdcard' / 'atmosphere' / 'contents' / '0100F43008C44000' / 'exefs' / 'subsdk9'
     if not state_path.is_file():
-        raise RuntimeError('Update setup is incomplete; no mod was started')
+        raise PlayerError('Update setup is incomplete; no mod was started')
     state = json.loads(state_path.read_text(encoding='utf-8'))
     mod_id = mod_dir / (GAME_LIBRARY + '.id')
     id_file = game / (GAME_LIBRARY + '.id')
     if not mod_id.is_file() or not id_file.is_file():
-        raise RuntimeError('The game-code identification file is missing')
+        raise PlayerError('The game-code identification file is missing')
     baseline = state.get('download_hash')
     current_hash = digest(candidate)
     active_name = state.get('version_dir')
@@ -113,7 +114,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
             work = Path(tempfile.mkdtemp(prefix='prepare-', dir=work_root))
             info = update_compat.read_candidate(candidate)
             if info['download_sha256'] != current_hash:
-                raise RuntimeError('The download changed before compatibility preparation')
+                raise PlayerError('The download changed before compatibility preparation')
             profile_path = update_compat.sidecar(candidate, info, active=active_dir if refresh else None)
             cmd = [sys.executable, str(ROOT / 'tools' / 'lumiose' / 'auto_prepare.py'),
                    '--candidate', str(candidate), '--reference', cfg['reference'],
@@ -124,7 +125,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
             if subprocess.run(cmd, cwd=ROOT).returncode:
                 raise RuntimeError(f'The update could not be prepared. Details are in {work}')
             if digest(candidate) != current_hash:
-                raise RuntimeError('The download changed while being prepared; please start the launcher again')
+                raise PlayerError('The download changed while being prepared; please start the launcher again')
             if digest(work / 'input' / 'exefs' / 'subsdk9') != info['base_sha256']:
                 raise RuntimeError('The downloaded file changed while it was being copied')
             result = json.loads((work / 'prepared.json').read_text())

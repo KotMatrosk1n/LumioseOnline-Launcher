@@ -39,9 +39,12 @@ def start():
         import launcher_app  # the updatable launcher; a syntax or import error lands in the handler below
         result = launcher_app.main()
     except boot.PlayerError:
-        raise  # player-side (game files, a closed window, a prepare error): kept, never rolled back
+        _record(boot.set_phase, ROOT, 'player')
+        raise
     except Exception as exc:
-        boot.log_event(ROOT, 'Launcher fault before the game was prepared: %s: %s' % (type(exc).__name__, exc))
+        boot.log_event(ROOT, 'Launcher could not prepare or start: %s: %s' % (type(exc).__name__, exc))
+        if isinstance(exc, boot.PreparationError) and not _record(boot.note_preparation_failure, ROOT):
+            raise
         try:
             if boot.rollback(ROOT, 'launcher fault: %s' % type(exc).__name__):
                 return boot.RESTART

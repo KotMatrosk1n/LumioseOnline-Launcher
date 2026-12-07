@@ -175,8 +175,9 @@ def main():
             if release.mod_ready:
                 cmd += ['--candidate', str(ROOT.joinpath(*selfupdate.CARD_DIR, *selfupdate.MOD_CARD_FILE.split('/')))]
             desktop_notice('Lumiose Online', 'Preparing the online mod. This may take several minutes.')
+            boot.set_phase(ROOT, 'prepare')
             if subprocess.run(cmd, cwd=ROOT).returncode:
-                raise boot.PlayerError('Lumiose preparation did not finish; see the message above.')
+                raise boot.PreparationError('Lumiose preparation did not finish; see the message above.')
             log_event('Lumiose preparation completed')
         if not config.is_file():
             raise boot.PlayerError('Lumiose configuration is missing. Your save files have not been changed.')
@@ -190,12 +191,13 @@ def main():
         raise boot.PlayerError('Lumiose could not prepare its local files (%s). Your save files have not been changed.' % exc) from exc
     prepare_only = os.environ.get('LUMIOSE_RELEASE_TEST_PREPARE_ONLY') == '1'
     log_event('Checking active Lumiose build')
-    # From here a closed window or a failed preparation is the player's: it never rolls the launcher back.
     boot.set_phase(ROOT, 'prepare')
     try:
         launch(config, prepare_only=prepare_only, check_updates=check_updates)
+    except boot.PlayerError:
+        raise
     except Exception as exc:
-        raise boot.PlayerError('Lumiose could not be prepared or started: %s' % exc) from exc
+        raise boot.PreparationError('Lumiose could not be prepared or started: %s' % exc) from exc
     log_event('Lumiose preparation completed; launcher started')
     if current_revision != GAME_CODE_REVISION:
         try:
