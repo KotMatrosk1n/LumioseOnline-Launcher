@@ -6,6 +6,9 @@ EXECUTABLE = 'lasrecomp.exe' if WINDOWS else 'lasrecomp'
 GAME_LIBRARY = 'lasgame.dll' if WINDOWS else 'lasgame.so'
 MODULE_LIBRARY = 'lumiose.dll' if WINDOWS else 'lumiose.so'
 ZIG = 'zig.exe' if WINDOWS else 'zig'
+# [Matroskin] Windows revision 3 installs the guarded animation library.
+PREPARED_COMPAT_REVISION = 3 if WINDOWS else 2
+PREPARED_VERSION_SUFFIX = f'-win{PREPARED_COMPAT_REVISION}' if WINDOWS else ''
 
 
 def old_cpu_build():

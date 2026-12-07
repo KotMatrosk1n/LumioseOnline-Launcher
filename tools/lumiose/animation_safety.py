@@ -1,3 +1,4 @@
+# \\\\\Matroskin///:
 """Keep empty animation references out of the verified Windows game translation."""
 
 import hashlib
@@ -29,7 +30,7 @@ def guard_routine(offset, body):
     if hashlib.sha256(body.encode('utf-8')).hexdigest() != ROUTINES[offset]:
         raise RuntimeError(f'Animation routine main+0x{offset} differs from the checked translation')
     if offset == '1885a20':
-        # This label runs under the existing owner lock for both append paths.
+        # [Matroskin] This label runs under the existing owner lock for both append paths.
         # Preserve its normal unlock and epilogue on an empty input or tail.
         return insert_once(body, 'L_7001885a80:;',
                            'L_7001885a80:; {\n'
@@ -44,7 +45,7 @@ def guard_routine(offset, body):
         return insert_once(body, 'L_7001888920:;',
                            'L_7001888920:;\n    if (!c->x[1] || !LD64(c->x[1])) return;')
 
-    # Keep both scans on the stock miss path and preserve other rows' offsets.
+    # [Matroskin] Keep both scans on the stock miss path and preserve other rows' offsets.
     body = insert_once(body, 'L_7001888af0:;',
                        'L_7001888af0:;\n    if (!LD64(xr_22)) goto animation_next_range;')
     step = '    xr_22 = (uint64_t)(xr_22 + 0x10ull);\n'
@@ -81,7 +82,7 @@ def prepare(work, generated):
     if seen != ROUTINES.keys():
         raise RuntimeError(f'Missing checked animation routines: {sorted(ROUTINES.keys() - seen)}')
 
-    # Leave the retarget cache and any raid-scoped input intact.
+    # [Matroskin] Leave the retarget cache and any raid-scoped input intact.
     for name in ('main', 'sdk'):
         output = scoped / name
         output.mkdir(parents=True)
