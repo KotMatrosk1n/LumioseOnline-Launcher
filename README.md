@@ -22,9 +22,9 @@ DLC together. Your saves stay.
 Older CPUs without AVX2 work from v0.1.38.1 on (the game code is built for them; it runs slower).
 
 **Updating an existing install:** close the game, then copy the complete new archive over your install, merging folders. Your
-saves, settings, locally generated game code and installed mod data stay. Launchers up to v0.1.38.2 look for updates at the old
-GitHub page, which is gone, so **Update now** inside the launcher will not find new versions. Get new versions from the
-releases here.
+saves, settings, locally generated game code and installed mod data stay. Launchers up to v0.1.38.4 look for updates at the old
+GitHub page, which is gone, so **Update now** inside the launcher will not find new versions: get v0.1.38.5 from the releases
+here once. From v0.1.38.5 on, **Update now** finds new versions here.
 
 Controls, settings and troubleshooting: see `READ ME - Lumiose Online.md` and `docs/`.
 

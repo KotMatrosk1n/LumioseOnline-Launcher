@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-REPO = 'TheMagnumChad/PokeZ-ARecomp-Online'
+REPO = 'flakRatty3/ZA-Launcher'
 ASSET = 'Lumiose-Online-linux-experimental.zip'
 PREFIX = 'Lumiose Online Linux/'
 MAX_BYTES = 4 * 1024**3
