@@ -21,10 +21,15 @@ DLC together. Your saves stay.
 
 Older CPUs without AVX2 work from v0.1.38.1 on (the game code is built for them; it runs slower).
 
+v0.1.38.5 fixes Lumiose preparation failing with "could not open ... No mapping for the Unicode character" when the
+game folder's name has accented or non-Latin letters, such as `Pokémon Legends ZA`.
+
 **Updating an existing install:** close the game, then copy the complete new archive over your install, merging folders. Your
-saves, settings, locally generated game code and installed mod data stay. Launchers up to v0.1.38.2 look for updates at the old
-GitHub page, which is gone, so **Update now** inside the launcher will not find new versions. Get new versions from the
-releases here.
+saves, settings, locally generated game code and installed mod data stay. Launchers up to v0.1.38.4 look for updates at the old
+GitHub page, which is gone, so **Update now** inside the launcher will not find new versions: get v0.1.38.5 from the releases
+here once. From v0.1.38.5 on, **Update now** appears when GitHub has a newer launcher archive for your platform.
+The launcher can also take signed Lumiose releases (Python launcher files, the mod and the map) from lumioseonline.site
+at start. The `off` and `test` channels in `lumiose/channel.txt` disable both checks.
 
 Controls, settings and troubleshooting: see `READ ME - Lumiose Online.md` and `docs/`.
 

@@ -146,7 +146,7 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
         def contents_now():
             parts = []
             for path in (log, runtime_log):
-                try: parts.append(path.read_text(errors='replace'))
+                try: parts.append(path.read_text(encoding='utf-8', errors='replace'))
                 except FileNotFoundError: pass
             return '\n'.join(parts)
         with log.open('w', encoding='utf-8') as f:
@@ -204,7 +204,7 @@ def patch_generated(work, build_id):
     root = work / 'generated' / 'lumiose'
     # Locate the name code from its structure, then verify every edit. Mod
     # updates routinely move functions and globals without changing semantics.
-    files = [(p, p.read_text()) for p in root.glob('lumiose_*.c')]
+    files = [(p, p.read_text(encoding='utf-8')) for p in root.glob('lumiose_*.c')]
     functions = []
     for p, text in files:
         starts = list(re.finditer(r'^void f_([0-9a-f]+)\(Cpu \*c\) \{', text, re.M))
@@ -244,7 +244,7 @@ def patch_generated(work, build_id):
                '700634d000': default[0], '0x480ull': struct_offset + 'ull', '0xc18ull': default[1] + 'ull',
                '700622ad4c': ready[1], 'f_7006237500(c)': 'f_' + setter[1] + '(c)',
                'f_700632ce40(c)': target + '(c)'}
-    patch = (ROOT / 'tools' / 'lumiose' / 'preserve_name_139.py').read_text()
+    patch = (ROOT / 'tools' / 'lumiose' / 'preserve_name_139.py').read_text(encoding='utf-8')
     for old, new in changes.items(): patch = patch.replace(old, new)
     previous = os.environ.get('LUMIOSE_SCRATCH')
     os.environ['LUMIOSE_SCRATCH'] = str(work)
@@ -258,7 +258,7 @@ def patch_generated(work, build_id):
         scanner_matches = [body for _, _, body, _ in functions if scanner_needle in body]
         if (len(scanner_matches) == 1 and scanner_matches[0].count(scanner_needle) == 1
                 and 'L_70062153f4:;' in scanner_matches[0]):
-            exec(compile((ROOT / 'tools' / 'lumiose' / 'optimize_camera_139.py').read_text(),
+            exec(compile((ROOT / 'tools' / 'lumiose' / 'optimize_camera_139.py').read_text(encoding='utf-8'),
                          'optimize_camera_139.py', 'exec'), {})
         else:
             print('Legacy camera scanner retained unchanged; optional old fast-path template does not match', flush=True)

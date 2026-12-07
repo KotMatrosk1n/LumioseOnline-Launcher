@@ -103,7 +103,7 @@ static const char *build_version(const uint8_t id[8]) {
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) && memcmp(id, BUILD_ID, 8); }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): ZA Recomp's v<major>.<minor>.<patch> (Hexveil404/PokeZ-ARecomp releases).
-#define LARECOMP_VERSION "v0.1.38.4"
+#define LARECOMP_VERSION "v0.1.38.5"
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c: logs/launcher.log and stderr
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
@@ -118,17 +118,23 @@ static void lang_update(void) { g_pt = settings_ui_portuguese(); }  // (runtime/
 
 // ------------------------------------------------------------------ update check
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
-// Windows 10+ ship) and offers the best one if it outranks this build: any v<x.y.z> above every beta, betas by
+// Windows 10+ ship) and offers the best one if it outranks this build: v<x.y.z[.revision]> above every beta, betas by
 // number; other tags are ignored. Offline / no curl / anything unexpected: nothing is shown.
-#define RELEASES_URL "https://api.github.com/repos/TheMagnumChad/PokeZ-ARecomp-Online/releases?per_page=100"
+#define RELEASE_REPO "flakRatty3/ZA-Launcher"
+#define RELEASES_URL "https://api.github.com/repos/" RELEASE_REPO "/releases?per_page=100"
 
 static long long tag_rank(const std::string &t) {
     int n, a, b, c;
     char end;
     if (sscanf(t.c_str(), "beta_%d%c", &n, &end) == 1 && n > 0) return n;
-    if (sscanf(t.c_str(), "v%d.%d.%d%c", &a, &b, &c, &end) == 3 && a >= 0 && b >= 0 && c >= 0 && b < 4096 && c < 4096)
-        return (1LL << 48) + ((long long)a << 24) + ((long long)b << 12) + c;
-    return -1;
+    int revision = 0;
+    if (sscanf(t.c_str(), "v%4d.%4d.%4d.%4d%c", &a, &b, &c, &revision, &end) != 4) {
+        revision = 0;
+        if (sscanf(t.c_str(), "v%4d.%4d.%4d%c", &a, &b, &c, &end) != 3) return -1;
+    }
+    if (a < 0 || a >= 4096 || b < 0 || b >= 4096 || c < 0 || c >= 4096 || revision < 0 || revision >= 4096)
+        return -1;
+    return (1LL << 48) + ((long long)a << 36) + ((long long)b << 24) + ((long long)c << 12) + revision;
 }
 
 // "Beta 2" / "1.0.0" (with_word: "Version 1.0.0")
@@ -152,7 +158,8 @@ static pthread_mutex_t g_update_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void *update_thread(void *) {
     std::string body;
-    if (const char *t = getenv("LARECOMP_UPDATE_TAGS")) {  // (test) "beta_2,v1.0.0": these releases, no network
+    const char *test_tags = getenv("LARECOMP_UPDATE_TAGS");  // (test) "beta_2,v1.0.0": these releases, no network
+    if (const char *t = test_tags) {
         for (const char *p = t; *p;) {
             const char *c = strchr(p, ',');
             body += "\"tag_name\": \"" + std::string(p, c ? c - p : strlen(p)) + "\"\n";
@@ -185,24 +192,35 @@ static void *update_thread(void *) {
         size_t q1 = body.find('"', body.find(':', at) + 1), q2 = q1 == std::string::npos ? q1 : body.find('"', q1 + 1);
         if (q2 == std::string::npos) break;
         std::string tag = body.substr(q1 + 1, q2 - q1 - 1);
-        if (tag_rank(tag) > best_rank) {
-            best_rank = tag_rank(tag), best = tag, url.clear(), size = 0;
+        at = q2;
+        long long rank = tag_rank(tag);
+        if (rank > best_rank) {
             // its assets follow the tag in GitHub's release object, up to the next release's tag
+            std::string asset_url;
+            long long asset_size = 0;
             size_t end = body.find("\"tag_name\"", q2), u = q2;
+            std::string expected = "https://github.com/" RELEASE_REPO "/releases/download/" + tag + "/" UPDATE_ASSET;
             while ((u = body.find("\"browser_download_url\"", u)) != std::string::npos && u < end) {
                 size_t a = body.find('"', body.find(':', u) + 1), b = a == std::string::npos ? a : body.find('"', a + 1);
                 if (b == std::string::npos) break;
                 std::string link = body.substr(a + 1, b - a - 1);
-                if (link.size() > strlen(UPDATE_ASSET) && link.compare(link.size() - strlen(UPDATE_ASSET), std::string::npos, UPDATE_ASSET) == 0) {
-                    url = link;
+                if (link == expected) {
+                    asset_url = link;
                     size_t sz = body.rfind("\"size\"", u);  // (the asset's own size comes before its link)
-                    if (sz != std::string::npos && sz > q2) size = atoll(body.c_str() + body.find(':', sz) + 1);
+                    if (sz != std::string::npos && sz > q2) asset_size = atoll(body.c_str() + body.find(':', sz) + 1);
                     break;
                 }
                 u = b;
             }
+#if defined(_WIN32) || defined(__linux__)
+            // A newer release without this platform's archive must not hide an installable release.
+            if (!test_tags && asset_url.empty()) continue;
+#endif
+            best_rank = rank;
+            best = tag;
+            url = asset_url;
+            size = asset_size;
         }
-        at = q2;
     }
     if (const char *z = getenv("LARECOMP_UPDATE_ZIP"))  // (test) install this zip: a local file or a link
         url = strncmp(z, "http", 4) ? std::string("file:") + z : std::string(z), size = getenv("LARECOMP_UPDATE_SIZE") ? atoll(getenv("LARECOMP_UPDATE_SIZE")) : 0;

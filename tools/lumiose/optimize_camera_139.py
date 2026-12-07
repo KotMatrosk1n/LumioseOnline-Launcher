@@ -1,8 +1,8 @@
 from pathlib import Path
 import os
 scratch = Path(os.environ['LUMIOSE_SCRATCH'])
-p = next(x for x in (scratch / 'generated/lumiose').glob('lumiose_*.c') if 'L_7006215368:;' in x.read_text())
-s = p.read_text()
+p = next(x for x in (scratch / 'generated/lumiose').glob('lumiose_*.c') if 'L_7006215368:;' in x.read_text(encoding='utf-8'))
+s = p.read_text(encoding='utf-8')
 needle = '''L_7006215368:;
     { uint64_t ea = xr_20 + 0x0ull; uint64_t v = LD64(ea); c->x[0] = (uint64_t)(v); }'''
 replacement = '''L_7006215368:;
@@ -13,5 +13,5 @@ replacement = '''L_7006215368:;
     { uint64_t ea = xr_20 + 0x0ull; uint64_t v = LD64(ea); c->x[0] = (uint64_t)(v); }'''
 if s.count(needle) != 1:
     raise SystemExit('Expected camera scanner entry not found exactly once')
-p.write_text(s.replace(needle, replacement))
+p.write_text(s.replace(needle, replacement), encoding='utf-8')
 print('Patched the camera scanner to use native signature search')
