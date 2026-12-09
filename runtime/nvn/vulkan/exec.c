@@ -3238,16 +3238,17 @@ static VkShaderModule layer_gs(const ShaderInfo *vi) {
     for (int i = 0; i < n; i++)
         if (tab[i].mask == vi->out_mask && tab[i].loc == vi->layer_loc) { VkShaderModule m = tab[i].m; pthread_mutex_unlock(&lock); return m; }
     static char src[16384];
-    int o = snprintf(src, sizeof src, "#version 450\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 3) out;\n");
-    for (int i = 0; i < 32; i++)
+    size_t o = 0;
+    bool ok = rt_appendf(src, sizeof src, &o, "#version 450\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 3) out;\n");
+    for (int i = 0; ok && i < 32; i++)
         if (vi->out_mask >> i & 1)
-            o += snprintf(src + o, sizeof src - o, "layout(location = %d) in vec4 i%d[];\nlayout(location = %d) out vec4 o%d;\n", i, i, i, i);
-    o += snprintf(src + o, sizeof src - o, "layout(location = %d) flat in int ilayer[];\nvoid main() {\n  for (int k = 0; k < 3; k++) {\n"
-                  "    gl_Position = gl_in[k].gl_Position;\n", vi->layer_loc - 1);
-    for (int i = 0; i < 32; i++)
-        if (vi->out_mask >> i & 1) o += snprintf(src + o, sizeof src - o, "    o%d = i%d[k];\n", i, i);
-    snprintf(src + o, sizeof src - o, "    gl_Layer = ilayer[0];\n    EmitVertex();\n  }\n  EndPrimitive();\n}\n");
-    VkShaderModule m = vk_compile_glsl(src, STAGE_GEOMETRY, "layer_gs");
+            ok = rt_appendf(src, sizeof src, &o, "layout(location = %d) in vec4 i%d[];\nlayout(location = %d) out vec4 o%d;\n", i, i, i, i);
+    ok = ok && rt_appendf(src, sizeof src, &o, "layout(location = %d) flat in int ilayer[];\nvoid main() {\n  for (int k = 0; k < 3; k++) {\n"
+                          "    gl_Position = gl_in[k].gl_Position;\n", vi->layer_loc - 1);
+    for (int i = 0; ok && i < 32; i++)
+        if (vi->out_mask >> i & 1) ok = rt_appendf(src, sizeof src, &o, "    o%d = i%d[k];\n", i, i);
+    ok = ok && rt_appendf(src, sizeof src, &o, "    gl_Layer = ilayer[0];\n    EmitVertex();\n  }\n  EndPrimitive();\n}\n");
+    VkShaderModule m = ok ? vk_compile_glsl(src, STAGE_GEOMETRY, "layer_gs") : VK_NULL_HANDLE;
     if (n < 32) tab[n].mask = vi->out_mask, tab[n].loc = vi->layer_loc, tab[n].m = m, n++;
     static int nlog;
     if (nlog++ < 4) LOG("[vk] layered draws: a geometry shader sets the layer (no shaderOutputLayer; outputs %08x)%s\n", vi->out_mask,

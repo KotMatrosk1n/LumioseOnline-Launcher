@@ -391,8 +391,27 @@ int main(int argc, char **argv) {
     static char arg_root[1024];
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) skip_launcher = true;
-        else if (argv[i][0] != '-' && !realpath(argv[i], arg_root)) root = argv[i];  // (relative to where we started)
-        else if (argv[i][0] != '-') root = arg_root;
+        else if (argv[i][0] != '-') {
+            root = argv[i];  // [Matroskin] Keep the original argument if resolution fails.
+#ifdef _WIN32
+            if (realpath(argv[i], arg_root)) root = arg_root;
+#else
+            char *resolved = realpath(argv[i], NULL);
+            if (resolved) {
+                size_t len = strlcpy(arg_root, resolved, sizeof arg_root);
+                free(resolved);
+                if (len >= sizeof arg_root) {
+                    LOG("[boot] resolved game directory is too long\n");
+                    return 1;
+                }
+                root = arg_root;
+            }
+#endif
+            if (strlen(root) >= sizeof arg_root) {
+                LOG("[boot] game directory is too long\n");
+                return 1;
+            }
+        }
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     launcher_log_open();

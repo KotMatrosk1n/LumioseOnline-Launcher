@@ -709,9 +709,10 @@ static void actor_scan_tick(uint64_t frame) {
                 int z = 1;
                 for (int i = 0; i < 16; i++) z &= !b[i];
                 if (z) continue;
-                char line[80];
-                int m = 0;
-                for (int i = 0; i < 16; i++) m += snprintf(line + m, sizeof line - m, "%02x%s", b[i], i % 4 == 3 ? " " : "");
+                char line[80] = "";
+                size_t m = 0;
+                for (int i = 0; i < 16; i++)
+                    if (!rt_appendf(line, sizeof line, &m, "%02x%s", (unsigned)b[i], i % 4 == 3 ? " " : "")) break;
                 LOG("[actorscan]   %c%03x %s\n", q < 0 ? '-' : '+', q < 0 ? -q : q, line);
             }
             if (pokes[0] && !poked) {

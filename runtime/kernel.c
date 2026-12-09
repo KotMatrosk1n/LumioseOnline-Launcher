@@ -1508,9 +1508,10 @@ static void *wait_dump_main(void *arg) {
                 t->wait_mutex ? LD32(t->wait_mutex) : 0, t->wait_tag, (unsigned long long)t->cpu.pc,
                 (unsigned long long)t->cpu.x[30]);
             if (t->in_sync_wait) {
-                char hl[128] = "";
-                for (int i = 0, n = 0; i < t->sync_n && i < 16; i++)
-                    n += snprintf(hl + n, sizeof hl - n, " %x", t->sync_hs[i]);
+                char hl[16 * 9 + 1] = "";
+                size_t n = 0;
+                for (int i = 0; i < t->sync_count && i < 16; i++)
+                    if (!rt_appendf(hl, sizeof hl, &n, " %x", LD32(t->sync_handles + 4ull * i))) break;
                 LOG("[wait]     handles%s\n", hl);
             }
         }
