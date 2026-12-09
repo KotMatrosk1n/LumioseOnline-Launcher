@@ -1065,24 +1065,11 @@ static bool copy_fd(int in, int out) {
     return n == 0;
 }
 
-static bool copy_file(const char *from, const char *to) {
-    int in = open(from, O_RDONLY);
-    if (in < 0) return false;
-    int out = open(to, O_CREAT | O_TRUNC | O_WRONLY, 0644);
-    bool ok = out >= 0 && copy_fd(in, out);
-    int error = errno;
-    close(in);
-    if (out >= 0 && close(out)) { error = errno; ok = false; }
-    errno = error;
-    return ok;
-}
-
 // A copy of the save file outside the save folder, deleted when closed: what the game writes when its working copy
 // can't be made. Writing over the committed file instead would put the only copy at risk (a crash, a full disk or a
 // failed write mid-save leaves it half-written, and a rando slot's flags sidecar would no longer match it).
-static int scratch_copy(const char *from) {
-    int in = open(from, O_RDONLY);
-    if (in < 0) return -1;
+static int scratch_copy(int in) {
+    if (lseek(in, 0, SEEK_SET) < 0) return -1;
 #ifdef _WIN32
     char dir[MAX_PATH], name[MAX_PATH];
     int fd = -1;
@@ -1095,21 +1082,48 @@ static int scratch_copy(const char *from) {
     int fd = mkstemp(name);
     if (fd >= 0) unlink(name);
 #endif
-    if (fd >= 0 && !copy_fd(in, fd)) { close(fd); fd = -1; }
-    close(in);
+    if (fd >= 0 && !copy_fd(in, fd)) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        fd = -1;
+    }
     return fd;
 }
 
 // the working copy of a save file (made on its first open for writing): its index in fs->pending; -1 for the SD
 // card mount, a file not being saved, or (errno set) when the copy can't be made
-static int pending_of(HostFs *fs, const char *p, bool create, char *out, size_t n) {
-    if (!fs->journaled) return -1;
-    snprintf(out, n, "%s.pending", p);
-    for (int i = 0; i < fs->npending; i++) if (!strcmp(fs->pending[i], p)) return i;
+static int pending_of(HostFs *fs, const char *p, bool create, int committed, int *working, char *out, size_t n) {
+    int len = snprintf(out, n, "%s.pending", p);
+    if (len < 0 || (size_t)len >= n) { errno = ENAMETOOLONG; return -1; }
+    for (int i = 0; i < fs->npending; i++) {
+        if (!strcmp(fs->pending[i], p)) {
+            *working = plat_open_file(out, create ? O_RDWR : O_RDONLY);
+            return i;
+        }
+    }
     if (!create) return -1;
     if (fs->npending == PENDING_MAX) { errno = ENOSPC; return -1; }
     if (strlen(p) >= sizeof fs->pending[0]) { errno = ENAMETOOLONG; return -1; }
-    if (!copy_file(p, out)) { int error = errno; unlink(out); errno = error; return -1; }
+    // Install a fresh working file atomically, even when a previous run left a
+    // pending file behind. Keep using the newly created handle after the move.
+    char temporary[2160];
+    int fd = -1;
+    for (unsigned attempt = 0; attempt < 16; attempt++) {
+        int length = snprintf(temporary, sizeof temporary, "%s.stage-%u", out, attempt);
+        if (length < 0 || (size_t)length >= sizeof temporary) { errno = ENAMETOOLONG; return -1; }
+        fd = plat_open_file(temporary, O_CREAT | O_EXCL | O_RDWR);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) return -1;
+    if (!copy_fd(committed, fd) || lseek(fd, 0, SEEK_SET) < 0 || replace_file(temporary, out) != 0) {
+        int error = errno;
+        close(fd);
+        unlink(temporary);
+        errno = error;
+        return -1;
+    }
+    *working = fd;
     fs->failed[fs->npending] = false;
     snprintf(fs->pending[fs->npending], sizeof fs->pending[0], "%s", p);
     return fs->npending++;
@@ -1415,25 +1429,34 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 #endif
         bool save = fs->journaled && (mode & 2);
         char work[2100];
-        struct stat sb;
         int slot = -1, fd = -1;
         bool scratch = false, dropped = false;
-        bool exists = !stat(p, &sb);
-        if (exists) slot = pending_of(fs, p, save, work, sizeof work);
-        if (slot >= 0) {
-            snprintf(p, sizeof p, "%s", work);
-        } else if (save && exists) {  // (its working copy can't be made)
-            save_failed(fs, "could not stage", p, errno);
-            fd = scratch_copy(p);
-            scratch = true;
-            if (fd < 0) {  // no scratch copy either: the writes are dropped (never sent to a read-only fd)
-                save_failed(fs, "could not make a scratch copy of", p, errno);
-                dropped = true;
-                fd = open(p, O_RDONLY);  // (reads still see the committed file; -1 if even that can't be opened)
+        if (!fs->journaled) {
+            fd = plat_open_file(p, (mode & 2) ? O_RDWR : O_RDONLY);
+        } else {
+            // Hold the committed file through staging and fallbacks. Never reopen it by name after the check.
+            int committed = plat_open_file(p, O_RDONLY);
+            if (committed >= 0) {
+                slot = pending_of(fs, p, save, committed, &fd, work, sizeof work);
+                if (slot >= 0) {
+                    snprintf(p, sizeof p, "%s", work);
+                } else if (save) {
+                    save_failed(fs, "could not stage", p, errno);
+                    fd = scratch_copy(committed);
+                    scratch = true;
+                    if (fd < 0) {
+                        save_failed(fs, "could not make a scratch copy of", p, errno);
+                        dropped = true;
+                        fd = committed;  // Reads still see the committed file; writes are dropped.
+                    }
+                } else fd = committed;
+                if (fd != committed) {
+                    int error = errno;
+                    close(committed);
+                    errno = error;
+                }
             }
         }
-        // (plat_open_file: renamable / deletable while open, as on the console - Pokémon Z-A renames its save files)
-        if (fd < 0 && !scratch) fd = plat_open_file(p, (mode & 2) ? O_RDWR : O_RDONLY);
         if (fd < 0 && !dropped) { resp->result = errno_result(); break; }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;

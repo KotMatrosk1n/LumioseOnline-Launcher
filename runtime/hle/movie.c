@@ -222,10 +222,12 @@ static void ex_set_data_source(Cpu *c) {
     e->have_pkt = e->eof = e->skippable = false;
     if (!path || !*path) { c->x[0] = 1; return; }
     // "rom:/region_common/movie/title.webm" -> extracted/romfs/region_common/movie/title.webm
-    const char *rel = path && strstr(path, ":/") ? strstr(path, ":/") + 2 : path;
+    const char *prefix = strstr(path, ":/");
+    const char *rel = prefix ? prefix + 2 : path;
     char host[1024];
-    snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel ? rel : "");
-    LOG("[movie] open %s -> %s\n", path ? path : "(null)", host);
+    int len = snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel);
+    if (len < 0 || (size_t)len >= sizeof host) { c->x[0] = 1; return; }
+    LOG("[movie] open %s -> %s\n", path, host);
     { extern void pace_hitch(const char *why);  // nvn/pace.c
       pace_hitch("a movie"); }
     if (avformat_open_input(&e->fmt, host, NULL, NULL) < 0 || avformat_find_stream_info(e->fmt, NULL) < 0) {
@@ -237,10 +239,10 @@ static void ex_set_data_source(Cpu *c) {
     e->pkt = av_packet_alloc();
     if (!e->pkt) { avformat_close_input(&e->fmt); c->x[0] = 1; return; }
     // the opening at launch can always be skipped, vanilla and randomizer (with no save yet the game forces it)
-    e->skippable = rel && strstr(rel, "movie/opening.webm");
+    e->skippable = strstr(rel, "movie/opening.webm") != NULL;
     if (e->skippable) g_skip_pressed_at = 0;  // (a press that ended the title's attract replay isn't for this one)
-    if (rel && strstr(rel, "movie/ending.webm")) { extern void run_timer_ending_movie(void); run_timer_ending_movie(); }  // (the run's end)
-    if (rel && strstr(rel, "movie/title.webm")) { extern void run_timer_title(void); run_timer_title(); }  // (a new attempt next)
+    if (strstr(rel, "movie/ending.webm")) { extern void run_timer_ending_movie(void); run_timer_ending_movie(); }  // (the run's end)
+    if (strstr(rel, "movie/title.webm")) { extern void run_timer_title(void); run_timer_title(); }  // (a new attempt next)
     for (unsigned i = 0; i < e->fmt->nb_streams && e->ntracks < 16; i++)
         if (e->fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO ||
             (e->fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && g_settings.movie_audio && !getenv("LARECOMP_NO_MOVIE_AUDIO")))
@@ -421,7 +423,7 @@ typedef struct {
     uint32_t in_cap;
     bool in_busy[NIN];
     uint8_t *out_mem[NOUT];
-    uint32_t out_cap, out_size[NOUT];
+    uint32_t out_cap, out_size[NOUT], uv_offset;
     bool out_busy[NOUT];
     OutReady ready[NOUT];
     int nready;
@@ -473,26 +475,58 @@ typedef struct NvnTexture NvnTexture;
 void renderer_upload_rgba(NvnTexture *t, const void *rgba, uint32_t w, uint32_t h, uint32_t stride);
 bool renderer_upload_nv12(NvnTexture *t, const void *nv12, uint32_t w, uint32_t h, uint32_t stride, uint32_t uv_off);
 
+static bool video_layout(int width, int height, int *stride, uint32_t *uv_offset, uint32_t *capacity) {
+    if (width <= 0 || height <= 0) return false;
+    uint64_t row = ((uint64_t)width + 255) & ~255ull;
+    uint64_t padded_height = ((uint64_t)height + 15) & ~15ull;
+    uint64_t y_bytes = row * padded_height;
+    uint64_t total = y_bytes + y_bytes / 2;
+    // All output slots and the compressed input slots must fit in the media heap.
+    if (total > (HLE_HEAP_SIZE - NIN * (4u << 20)) / NOUT) return false;
+    *stride = (int)row;
+    *uv_offset = (uint32_t)y_bytes;
+    *capacity = (uint32_t)total;
+    return true;
+}
+
 static void dec_configure(Cpu *c) {
     Decoder *d = self_state(c);
     MediaData *m = md(c->x[1]);
     AVCodecParameters *p = m->codecpar;
     if (!p) { LOG("[movie] Configure without codec parameters\n"); c->x[0] = 1; return; }
+    bool video = p->codec_type == AVMEDIA_TYPE_VIDEO;
+    int stride = 0;
+    uint32_t uv_offset = 0, out_cap = 64u << 10;
+    if (video && !video_layout(p->width, p->height, &stride, &uv_offset, &out_cap)) {
+        LOG("[movie] unsupported video dimensions\n");
+        c->x[0] = 1;
+        return;
+    }
     const AVCodec *codec = avcodec_find_decoder(p->codec_id);
-    d->ctx = avcodec_alloc_context3(codec);
-    avcodec_parameters_to_context(d->ctx, p);
-    d->ctx->thread_count = 4;
-    if (avcodec_open2(d->ctx, codec, NULL) < 0) { LOG("[movie] cannot open decoder\n"); c->x[0] = 1; return; }
-    d->frame = av_frame_alloc();
-    d->pkt = av_packet_alloc();
-    d->video = p->codec_type == AVMEDIA_TYPE_VIDEO;
+    AVCodecContext *ctx = codec ? avcodec_alloc_context3(codec) : NULL;
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *pkt = av_packet_alloc();
+    if (ctx) ctx->thread_count = 4;
+    if (!ctx || !frame || !pkt || avcodec_parameters_to_context(ctx, p) < 0 || avcodec_open2(ctx, codec, NULL) < 0) {
+        LOG("[movie] cannot open decoder\n");
+        avcodec_free_context(&ctx);
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
+        c->x[0] = 1;
+        return;
+    }
+    d->ctx = ctx;
+    d->frame = frame;
+    d->pkt = pkt;
+    d->video = video;
     d->width = p->width;
     d->height = p->height;
-    d->stride = (p->width + 255) & ~255;
+    d->stride = stride;
     d->sample_rate = p->sample_rate;
     d->channels = p->ch_layout.nb_channels;
     d->in_cap = d->video ? 4 << 20 : 256 << 10;
-    d->out_cap = d->video ? (uint32_t)(d->stride * ((d->height + 15) & ~15) * 3 / 2) : 64 << 10;
+    d->out_cap = out_cap;
+    d->uv_offset = uv_offset;
     for (int i = 0; i < NIN; i++) d->in_mem[i] = buf_get(d->in_cap);
     for (int i = 0; i < NOUT; i++) d->out_mem[i] = buf_get(d->out_cap);
     LOG("[movie] decoder %s configured: %dx%d %d Hz %d ch\n", codec->name, d->width, d->height, d->sample_rate, d->channels);
@@ -513,7 +547,7 @@ static void dec_output_format(Decoder *d, MediaData *m) {
         md_set_int(m, "height", d->height);
         md_set_int(m, "nv12-y-stride", d->stride);
         md_set_int(m, "nv12-y-offset", 0);
-        md_set_int(m, "nv12-uv-offset", d->stride * ((d->height + 15) & ~15));
+        md_set_int(m, "nv12-uv-offset", d->uv_offset);
         md_set_int(m, "nv12-colorspace", 0);
     } else {
         md_set_str(m, "mime", "audio/raw");
@@ -607,14 +641,14 @@ static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
     if (flags & MOVIE_EOS) {
         size = 0;
     } else if (d->video) {
-        int h = d->height, w = d->width, uv_off = d->stride * ((h + 15) & ~15);
+        int h = d->height, w = d->width;
         for (int y = 0; y < h; y++) memcpy(o + y * d->stride, f->data[0] + y * f->linesize[0], w);
         for (int y = 0; y < h / 2; y++) {  // interleave U and V into NV12
-            uint8_t *uv = o + uv_off + y * d->stride;
+            uint8_t *uv = o + d->uv_offset + y * d->stride;
             const uint8_t *u = f->data[1] + y * f->linesize[1], *v = f->data[2] + y * f->linesize[2];
             for (int x = 0; x < w / 2; x++) { uv[2 * x] = u[x]; uv[2 * x + 1] = v[x]; }
         }
-        size = (uint32_t)(uv_off + d->stride * (h / 2));
+        size = d->uv_offset + (uint32_t)d->stride * (uint32_t)(h / 2);
     } else {
         // planar float -> interleaved s16
         int ch = f->ch_layout.nb_channels, n = f->nb_samples;
@@ -725,15 +759,15 @@ static void dec_get_output_buffer(Cpu *c) {
         // the GPU converts it (renderer_upload_nv12); LARECOMP_MOVIE_CPU_CONVERT=1: swscale + an RGBA upload, as before
         static int gpu = -1;
         if (gpu < 0) gpu = !getenv("LARECOMP_MOVIE_CPU_CONVERT");
-        if (gpu && renderer_upload_nv12(t, d->out_mem[i], (uint32_t)w, (uint32_t)h, (uint32_t)d->stride,
-                                        (uint32_t)(d->stride * ((h + 15) & ~15)))) {
+        if (gpu && renderer_upload_nv12(t, d->out_mem[i], (uint32_t)w, (uint32_t)h, (uint32_t)d->stride, d->uv_offset)) {
             c->x[0] = 0;
             return;
         }
         if (!d->sws)
             d->sws = sws_getContext(w, h, AV_PIX_FMT_NV12, w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
         if (!d->rgba) d->rgba = malloc((size_t)w * h * 4);
-        const uint8_t *src[2] = {d->out_mem[i], d->out_mem[i] + d->stride * ((h + 15) & ~15)};
+        if (!d->sws || !d->rgba) { c->x[0] = 1; return; }
+        const uint8_t *src[2] = {d->out_mem[i], d->out_mem[i] + d->uv_offset};
         int src_stride[2] = {d->stride, d->stride};
         uint8_t *dst[1] = {d->rgba};
         int dst_stride[1] = {w * 4};

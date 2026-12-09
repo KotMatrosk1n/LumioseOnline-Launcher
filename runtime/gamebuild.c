@@ -494,20 +494,20 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     if (t.zig) {  // keep its caches with this installation; the explicit Clear action removes them too
         // (an absolute path, made here: zig under Wine / Proton couldn't open the relative one - "unable to open
         // global cache directory: Unexpected" on the Steam Deck, issue #79)
-        char zc[1200], rel[1200];
+        char rel[1200];
         snprintf(rel, sizeof rel, "%s" SEP "zig-cache", work);
         mkdir(rel, 0755);
 #ifdef _WIN32
+        char zc[1200];
         if (!_fullpath(zc, rel, sizeof zc)) strlcpy(zc, rel, sizeof zc);
-#else
-        if (!realpath(rel, zc)) strlcpy(zc, rel, sizeof zc);
-#endif
-#ifdef _WIN32
         _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
         _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
 #else
-        setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
-        setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
+        char *resolved = realpath(rel, NULL);
+        const char *cache_dir = resolved ? resolved : rel;
+        setenv("ZIG_GLOBAL_CACHE_DIR", cache_dir, 1);
+        setenv("ZIG_LOCAL_CACHE_DIR", cache_dir, 1);
+        free(resolved);
 #endif
     }
     LOG("[gamebuild] generator %s%s%s, compiler %s%s, %d jobs\n", t.gen, t.gen_script[0] ? " " : "", t.gen_script,

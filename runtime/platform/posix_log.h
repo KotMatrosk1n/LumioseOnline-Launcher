@@ -5,10 +5,13 @@
 // this one (the start screen re-executing itself for the game) get LASRECOMP_LOG_APPEND and append to the same log.
 #pragma once
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -16,23 +19,43 @@
 #define SESSION_LOG_BACKUPS 5
 
 static void session_log_backup(const char *dir, const char *name) {
-    char from[1100], to[1200];
-    snprintf(from, sizeof from, "%s/%s", dir, name);
+    char from[1100], staged[1200], to[1200];
+    int from_len = snprintf(from, sizeof from, "%s/%s", dir, name);
+    int staged_len = snprintf(staged, sizeof staged, "%s/lasrecomp-backup-pending-XXXXXX.log", dir);
+    if (from_len < 0 || (size_t)from_len >= sizeof from ||
+        staged_len < 0 || (size_t)staged_len >= sizeof staged) return;
+    // Take ownership of the directory entry before inspecting it. A process still
+    // writing the old log keeps its open file after this move.
+    int reserve = mkstemps(staged, 4);
+    if (reserve < 0) return;
+    close(reserve);
+    if (rename(from, staged) != 0) { unlink(staged); return; }
+
     struct stat st;
-    if (lstat(from, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    int fd = open(staged, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (fd >= 0) close(fd);
+        if (link(staged, from) == 0) unlink(staged);
+        return;
+    }
     int pid = 0;
-    FILE *f = fopen(from, "r");
+    FILE *f = fdopen(fd, "r");
     if (f) {
         char line[128];
         if (!fgets(line, sizeof line, f) || sscanf(line, "[log] %*[^,], pid %d", &pid) != 1 || pid < 0) pid = 0;
         fclose(f);
-    }
+    } else close(fd);
     char when[32];
     strftime(when, sizeof when, "%Y%m%d-%H%M%S", localtime(&st.st_mtime));
-    snprintf(to, sizeof to, "%s/lasrecomp-backup-%s-%d.log", dir, when, pid);
-    for (int i = 1; access(to, F_OK) == 0 && i < 100; i++)  // (never replace another backup)
-        snprintf(to, sizeof to, "%s/lasrecomp-backup-%s-%d-%d.log", dir, when, pid, i);
-    rename(from, to);
+    for (int i = 0; i < 100; i++) {
+        int n = i ? snprintf(to, sizeof to, "%s/lasrecomp-backup-%s-%d-%d.log", dir, when, pid, i)
+                  : snprintf(to, sizeof to, "%s/lasrecomp-backup-%s-%d.log", dir, when, pid);
+        if (n < 0 || (size_t)n >= sizeof to) break;
+        // link creates the backup name exclusively. On filesystems without links,
+        // the staged name already belongs to the retained backup set.
+        if (link(staged, to) == 0) { unlink(staged); break; }
+        if (errno != EEXIST) break;
+    }
 }
 
 typedef struct { char name[256]; time_t mtime; } SessionLogBackup;
@@ -74,14 +97,25 @@ static void session_log_prune(const char *dir) {
 
 // stdout / stderr -> <dir>/lasrecomp.log (path_out: its path, emptied on failure).
 static void session_log_open(const char *dir, char *path_out, size_t n) {
-    snprintf(path_out, n, "%s/lasrecomp.log", dir);
+    int count = snprintf(path_out, n, "%s/lasrecomp.log", dir);
+    if (count < 0 || (size_t)count >= n) { if (n) path_out[0] = 0; return; }
+    char guard[1200];
+    count = snprintf(guard, sizeof guard, "%s/.lasrecomp-log.lock", dir);
+    int lock = count >= 0 && (size_t)count < sizeof guard
+             ? open(guard, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, 0600) : -1;
+    bool locked = lock >= 0 && flock(lock, LOCK_EX) == 0;
     bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
-    if (!append) {
+    if (locked && !append) {
         session_log_backup(dir, "lasrecomp.prev.log");  // (the earlier macOS scheme's one backup)
         session_log_backup(dir, "lasrecomp.log");
         session_log_prune(dir);
     }
-    if (!freopen(path_out, "a", stderr)) { path_out[0] = 0; return; }
+    int fd = open(path_out, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0644);
+    struct stat status;
+    bool opened = fd >= 0 && fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && dup2(fd, STDERR_FILENO) >= 0;
+    if (fd >= 0 && fd != STDERR_FILENO) close(fd);
+    if (lock >= 0) close(lock);
+    if (!opened) { path_out[0] = 0; return; }
     setvbuf(stderr, NULL, _IONBF, 0);
     dup2(STDERR_FILENO, STDOUT_FILENO);
     setenv("LASRECOMP_LOG_APPEND", "1", 1);
