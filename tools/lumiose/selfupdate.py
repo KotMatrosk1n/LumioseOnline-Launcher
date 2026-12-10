@@ -38,6 +38,7 @@ PUBLIC_KEY_E = 65537
 DEFAULT_RELEASE_BASE = 'https://lumioseonline.site/downloads/release/'
 CHANNEL = 'live'
 CHANNELS = ('live', 'beta', 'test', 'off')
+WINDOWS = sys.platform == 'win32'
 MANIFEST_NAME = 'release.json'
 SIGNATURE_NAME = 'release.json.sig'
 SIG_LEN = 256
@@ -75,6 +76,13 @@ class UpdateError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class WindowsRecompOffer:
+    path: Path
+    version_code: int
+    sha256: str
+
+
 @dataclass
 class Result:
     online: bool = False          # a release was read and its signature verified this start
@@ -90,6 +98,7 @@ class Result:
     launcher_error: bool = False  # a launcher file could not be fetched or applied (neutral, not a fault)
     errors: list = field(default_factory=list)   # the rest: mod, pack, a skipped game-running stage (logged, not blocking)
     messages: list = field(default_factory=list)
+    windows_recomp: WindowsRecompOffer | None = None
 
     @property
     def verified(self) -> bool:
@@ -398,11 +407,18 @@ def parse_manifest(data: bytes, *, channel: str = CHANNEL, allow_http: bool = Fa
     if not isinstance(notes, str) or len(notes.encode('utf-8')) > 400:
         raise UpdateError('release notes are invalid')
 
-    mod = m.get('mod')
-    if not isinstance(mod, dict) or mod.get('file') != 'subsdk9':
-        raise UpdateError('release mod entry is invalid')
-    _hex64(mod.get('sha256'), 'mod')
-    _int(mod.get('size'), 'mod size', 1, MOD_SIZE_MAX)
+    mods = [m.get('mod')]
+    if WINDOWS and 'windows_recomp' in m:
+        recomp = m['windows_recomp']
+        if not isinstance(recomp, dict):
+            raise UpdateError('Windows Recomp release entry is invalid')
+        _int(recomp.get('version_code'), 'Windows Recomp version', 1, 0xFFFFFFFF)
+        mods.append(recomp.get('mod'))
+    for mod in mods:
+        if not isinstance(mod, dict) or mod.get('file') != 'subsdk9':
+            raise UpdateError('release mod entry is invalid')
+        _hex64(mod.get('sha256'), 'mod')
+        _int(mod.get('size'), 'mod size', 1, MOD_SIZE_MAX)
 
     pack = m.get('pack')
     if pack is not None:
@@ -639,6 +655,20 @@ def _set_floor(state: dict, channel: str, seq: int) -> None:
     state['floors'] = floors
 
 
+def _stage_windows_recomp(root, release, obj_base, timeout, log):
+    version = release['version_code']
+    active = active_mod_version(root)
+    if active is not None and version <= active:
+        return None
+    mod = release['mod']
+    candidate = _work(root) / 'windows-recomp.subsdk9'
+    _check_dest(candidate, root)
+    if not _matches(candidate, mod['sha256'], mod['size']):
+        log('Downloading Windows Recomp %s.' % _version_text(version))
+        _download(obj_base, mod['sha256'], mod['size'], candidate, timeout, label='Windows Recomp mod')
+    return WindowsRecompOffer(candidate, version, mod['sha256'])
+
+
 def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart) -> Result:
     state = _state(root)
     prev_channel = state.get('channel')
@@ -777,30 +807,40 @@ def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart
     # From here the launcher code has run: a closed window during these downloads is not a launcher fault (N4).
     boot.set_phase(root, 'prepare')
     card = _card(root)
-    mod = m['mod']
-    mod_file = card.joinpath(*MOD_CARD_FILE.split('/'))
+    recomp = m.get('windows_recomp') if WINDOWS else None
+    active = _read_json(root / 'lumiose/update-state.json', None) if WINDOWS else None
+    # [Matroskin] Once migrated, keep using the Windows and relay offers if a later manifest omits the Windows entry.
+    recomp_active = isinstance(active, dict) and active.get('windows_recomp') is True
+    recomp_release = recomp is not None or recomp_active
     mod_kept = False
     try:
-        if _matches(mod_file, mod['sha256'], mod['size']):
-            res.mod_ready = True
-        else:
-            active = active_mod_version(root)
-            if active is not None and m['version_code'] <= active:
-                mod_kept = True
-                log('The card keeps its mod (%s): this release (%s) is not newer.' % (
-                    _version_text(active), _version_text(m['version_code'])))
-            else:
-                print('Downloading the mod %s.' % m['version'], flush=True)
-                _download(obj_base, mod['sha256'], mod['size'], mod_file, timeout, label='mod')
+        if recomp is not None:
+            # [Matroskin] Only the signed Windows entry enables migration. Stage it outside the card until preparation succeeds.
+            res.windows_recomp = _stage_windows_recomp(root, recomp, obj_base, timeout, log)
+        elif not recomp_active:
+            mod = m['mod']
+            mod_file = card.joinpath(*MOD_CARD_FILE.split('/'))
+            if _matches(mod_file, mod['sha256'], mod['size']):
                 res.mod_ready = True
-                log('Mod %s downloaded.' % m['version'])
+            else:
+                active = active_mod_version(root)
+                if active is not None and m['version_code'] <= active:
+                    mod_kept = True
+                    log('The card keeps its mod (%s): this release (%s) is not newer.' % (
+                        _version_text(active), _version_text(m['version_code'])))
+                else:
+                    print('Downloading the mod %s.' % m['version'], flush=True)
+                    _download(obj_base, mod['sha256'], mod['size'], mod_file, timeout, label='mod')
+                    res.mod_ready = True
+                    log('Mod %s downloaded.' % m['version'])
     except (OSError, HTTPException, UpdateError) as exc:
         res.errors.append('mod download: %s' % exc)
         log('Mod update not fetched now (%s); the in-game update still applies.' % exc)
 
     # ---- 3. map pack over HTTPS. romfs.manifest is removed before any file changes and written last (the mod's rule).
     # Not when the card keeps a newer mod: the pack belongs to that mod, and two packs would swap at every start (N9).
-    pack = m.get('pack')
+    # [Matroskin] The base pack stays paired with the base mod. Recomp gets its pack from the relay.
+    pack = m.get('pack') if not recomp_release else None
     if pack and mod_kept:
         log('The map pack is left alone: the card keeps its newer mod, and the pack goes with it.')
     elif pack:

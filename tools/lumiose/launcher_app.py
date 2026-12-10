@@ -211,14 +211,23 @@ def main():
         check_game_version()  # 11-22: 2.0.2 only, with the fix, before any preparation
         if first_setup:
             log_event('Preparing Lumiose for first launch')
-            cmd = [sys.executable, str(ROOT / 'tools/lumiose/setup.py'), '--install', str(ROOT),
-                   '--zig', str(ROOT / 'zig'), '--server', server]
+            setup_cmd = [sys.executable, str(ROOT / 'tools/lumiose/setup.py'), '--install', str(ROOT),
+                         '--zig', str(ROOT / 'zig'), '--server', server]
+            cmd = setup_cmd.copy()
+            recomp = release.windows_recomp
             # One compile: when the release's mod is already on the card, prepare that one instead of the bundled copy.
-            if release.mod_ready:
+            if recomp is not None:
+                cmd += ['--candidate', str(recomp.path), '--recomp-release', str(recomp.version_code), recomp.sha256]
+            elif release.mod_ready:
                 cmd += ['--candidate', str(ROOT.joinpath(*selfupdate.CARD_DIR, *selfupdate.MOD_CARD_FILE.split('/')))]
             desktop_notice('Lumiose Online', 'Preparing the online mod. This may take several minutes.')
             boot.set_phase(ROOT, 'prepare')
-            if subprocess.run(cmd, cwd=ROOT).returncode:
+            result = subprocess.run(cmd, cwd=ROOT)
+            if result.returncode and recomp is not None and not state.exists():
+                log_event('Windows Recomp preparation did not finish. Trying the bundled mod.')
+                print('Windows Recomp preparation did not finish. Trying the bundled mod.', flush=True)
+                result = subprocess.run(setup_cmd, cwd=ROOT)
+            if result.returncode:
                 raise boot.PreparationError('Lumiose preparation did not finish; see the message above.')
             log_event('Lumiose preparation completed')
         if not config.is_file():
@@ -237,7 +246,10 @@ def main():
         log_event(f'Checking active Lumiose {version >> 24}.{version >> 16 & 255}.{version >> 8 & 255} build {version & 255}')
     boot.set_phase(ROOT, 'prepare')
     try:
-        launch(config, prepare_only=prepare_only, check_updates=check_updates)
+        launch_options = dict(prepare_only=prepare_only, check_updates=check_updates)
+        if not first_setup and release.windows_recomp is not None:
+            launch_options['windows_recomp'] = release.windows_recomp
+        launch(config, **launch_options)
     except boot.PlayerError:
         raise
     except Exception as exc:

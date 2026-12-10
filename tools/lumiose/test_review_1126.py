@@ -82,6 +82,70 @@ class C1NewerModIsKept(ReleaseFixes):
         self.assertTrue(self.card_mod().is_file())
 
 
+class WindowsRecompRollout(ReleaseFixes):
+    def publish_recomp(self, *, tamper_sig=False):
+        manifest = ts.release(self.site, seq=2, version_code=NEW_VC)
+        data = b'Windows Recomp payload'
+        manifest['windows_recomp'] = {
+            'version_code': NEW_VC + 1,
+            'mod': {'file': 'subsdk9', 'sha256': self.site.obj(data), 'size': len(data)},
+        }
+        self.site.publish(manifest, tamper_sig=tamper_sig)
+        return data, manifest['windows_recomp']['mod']['sha256']
+
+    @patch.object(su, 'WINDOWS', True)
+    def test_signed_windows_entry_stages_newer_mod_without_replacing_card(self):
+        write_update_state(self.root, (1, 5, 9, 10))
+        self.card_mod().parent.mkdir(parents=True)
+        self.card_mod().write_bytes(b'existing Eden mod')
+        ts.release(self.site, seq=1, version_code=NEW_VC)
+        self.assertIsNone(self.run_update().windows_recomp)
+        data, digest = self.publish_recomp()
+        offer = self.run_update().windows_recomp
+        self.assertEqual((offer.path.read_bytes(), offer.sha256, offer.version_code), (data, digest, NEW_VC + 1))
+        self.assertEqual(self.card_mod().read_bytes(), b'existing Eden mod')
+        self.assertEqual(su.active_mod_version(self.root), NEW_VC)
+
+    @patch.object(su, 'WINDOWS', False)
+    def test_other_platforms_keep_using_the_base_release(self):
+        self.publish_recomp()
+        res = self.run_update()
+        self.assertIsNone(res.windows_recomp)
+        self.assertTrue(res.mod_ready)
+        self.assertEqual(self.card_mod().read_bytes(), b'MOD' * 1000)
+
+    @patch.object(su, 'WINDOWS', True)
+    def test_unsigned_or_unavailable_offer_leaves_the_card_alone(self):
+        self.card_mod().parent.mkdir(parents=True)
+        self.card_mod().write_bytes(b'existing Eden mod')
+        self.publish_recomp(tamper_sig=True)
+        result = self.run_update()
+        self.assertIn('signature did not verify', result.fault)
+        self.assertIsNone(result.windows_recomp)
+        _, digest = self.publish_recomp()
+        (self.site.dir / 'obj' / digest).unlink()
+        self.assertIsNone(self.run_update().windows_recomp)
+        self.assertEqual(self.card_mod().read_bytes(), b'existing Eden mod')
+
+    @patch.object(su, 'WINDOWS', True)
+    def test_equal_or_older_windows_release_is_not_staged(self):
+        self.publish_recomp()
+        for build in (11, 12):
+            with self.subTest(build=build):
+                write_update_state(self.root, (1, 5, 9, build))
+                self.assertIsNone(self.run_update().windows_recomp)
+
+    @patch.object(su, 'WINDOWS', True)
+    def test_migrated_install_ignores_a_newer_base_mod_without_a_windows_offer(self):
+        state = self.root / 'lumiose/update-state.json'
+        state.write_text(json.dumps({'version': [1, 5, 9, 11], 'windows_recomp': True}))
+        ts.release(self.site, seq=3, version_code=NEW_VC + 2)
+        res = self.run_update()
+        self.assertIsNone(res.windows_recomp)
+        self.assertFalse(res.mod_ready)
+        self.assertFalse(self.card_mod().exists())
+
+
 class C2AndH1Health(ReleaseFixes):
     def test_an_unverified_update_path_is_a_launcher_fault(self):
         # the child start: a waiting update whose run() cannot verify the release (bad signature, bad manifest, bug)

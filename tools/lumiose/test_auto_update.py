@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from selfupdate import WindowsRecompOffer
+
 spec = importlib.util.spec_from_file_location('auto_launch', Path(__file__).with_name('auto_launch.py'))
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
@@ -127,6 +129,59 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(state['download_hash'], launcher.digest(self.download))
             self.assertEqual(state['build_id'], 'b' * 40)
             self.assertTrue((self.mod / 'versions' / state['version_dir'] / launcher.GAME_LIBRARY).is_file())
+
+    @patch.object(launcher, 'WINDOWS', True)
+    def test_windows_recomp_activation_leaves_the_card_and_save_alone(self):
+        candidate = self.mod / 'windows-recomp.subsdk9'
+        candidate.write_bytes(b'Windows Recomp mod')
+        offer = WindowsRecompOffer(candidate, 0x01030A00, launcher.digest(candidate))
+        save = self.install / 'save/unchanged'
+        save.write_bytes(b'existing save')
+
+        def prepare(cmd, **kwargs):
+            self.assertEqual(Path(cmd[cmd.index('--candidate') + 1]), candidate)
+            self.assertEqual(int(cmd[cmd.index('--recomp-version') + 1]), offer.version_code)
+            work = Path(cmd[cmd.index('--work') + 1])
+            staged = work / 'input/exefs/subsdk9'
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(candidate.read_bytes())
+            (work / launcher.MODULE_LIBRARY).write_bytes(b'new module')
+            (work / launcher.GAME_LIBRARY).write_bytes(b'new game code')
+            (work / 'prepared.json').write_text(json.dumps({'build_id': 'b' * 40, 'version': [1, 3, 10, 0]}))
+            return launcher.subprocess.CompletedProcess(cmd, 0)
+
+        with patch.object(launcher.subprocess, 'run', side_effect=prepare) as prepare_run:
+            launcher.launch(self.config, prepare_only=True, windows_recomp=offer)
+            launcher.launch(self.config, prepare_only=True)
+        prepare_run.assert_called_once()
+        active = json.loads(self.state.read_text())
+        self.assertEqual(active['version'], [1, 3, 10, 0])
+        self.assertTrue(active['windows_recomp'])
+        self.assertEqual(active['active_hashes']['subsdk9'], offer.sha256)
+        self.assertEqual(active['download_hash'], self.initial['download_hash'])
+        self.assertEqual(self.download.read_bytes(), b'old download')
+        self.assertEqual(save.read_bytes(), b'existing save')
+
+    @patch.object(launcher, 'WINDOWS', True)
+    def test_windows_recomp_preparation_failure_keeps_the_current_mod(self):
+        candidate = self.mod / 'windows-recomp.subsdk9'
+        candidate.write_bytes(b'Windows Recomp mod')
+        offer = WindowsRecompOffer(candidate, 0x01030A00, launcher.digest(candidate))
+        with patch.object(launcher.subprocess, 'run', return_value=launcher.subprocess.CompletedProcess([], 1)) as prepare:
+            launcher.launch(self.config, prepare_only=True, windows_recomp=offer)
+        prepare.assert_called_once()
+        self.assertEqual(json.loads(self.state.read_text()), self.initial)
+        self.assertEqual(self.download.read_bytes(), b'old download')
+
+    @patch.object(launcher, 'WINDOWS', True)
+    def test_migrated_install_requires_recomp_for_the_next_relay_download(self):
+        self.initial['windows_recomp'] = True
+        launcher.write_state(self.state, self.initial)
+        self.download.write_bytes(b'wrong platform')
+        with patch.object(launcher.subprocess, 'run', return_value=launcher.subprocess.CompletedProcess([], 1)) as prepare:
+            launcher.launch(self.config, prepare_only=True)
+        self.assertIn('--recomp-only', prepare.call_args.args[0])
+        self.assertEqual(json.loads(self.state.read_text()), self.initial)
 
     def test_installed_1311_is_refreshed_once(self):
         build = 'c754ba10deedfed696a55010c8dd9131c508a647'
