@@ -190,6 +190,80 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
         print('The isolated startup produced no output; trying once more...', flush=True)
 
 
+def patch_eden_name(work, build_id, files, functions, init, one):
+    # [Matroskin] Eden can resolve the state base and the copy destination in a different order.
+    # Validate that the copy, terminator, getter, and trainer update all refer to the same name.
+    module = Nso(str(work / 'input/exefs/subsdk9'))
+    if module.build_id != build_id:
+        raise RuntimeError('Trainer-name compatibility input does not match the generated build')
+    literal = r'(0x[0-9a-f]+)ull'
+    addr = r'    c->x\[{register}\] = \(uint64_t\)\(' + literal + r'\);'
+    add = r'    c->x\[{register}\] = \(uint64_t\)\(c->x\[{register}\] \+ ' + literal + r'\);'
+    def address(reg):
+        return (addr + '\n' + add).replace('{register}', str(reg))
+
+    call = r'    c->x\[30\] = ' + literal + r'; (f_[0-9a-f]+)\(c\);'
+    terminator = r'    \{ uint64_t ea = xr_19 \+ ' + literal + r'; ST8\(ea, 0u\); \}'
+    index_name_end = '    xr_19 = (uint64_t)(xr_19 + xr_20);'
+    pattern = (r'    xr_19 = \(uint64_t\)\(xr_19 \+ ' + literal + r'\);\n'
+               + add.replace('{register}', '1') + '\n'
+               + re.escape(index_name_end) + '\n' + address(0) + '\n'
+               + call + '\n' + address(2) + '\n' + terminator)
+    copy = one(list(re.finditer(pattern, init[2])), 'Eden copy')
+    state, default_delta, page, delta, _, copy_target, _, _, end_delta = copy.groups()
+    page_number, delta_number = int(page, 16), int(delta, 16)
+    name = page_number + delta_number
+    name_offset = name - 0x7006200000
+    if (int(state, 16) + int(end_delta, 16) != delta_number or
+            init[2].count(f'xr_19 = (uint64_t)({page}ull);') != 1 or
+            not module.data[0] <= name_offset <= len(module.image) - 24):
+        raise RuntimeError('Trainer-name compatibility Eden name storage is inconsistent')
+
+    getter_pattern = (address(3) + '\n'
+                      r'    \{ uint64_t ea = c->x\[1\] \+ 0x0ull; ST16\(ea, \(uint32_t\)c->x\[4\]\); \}.*?'
+                      r'    \{ uint64_t ea = c->x\[2\] \+ 0x0ull; ST64\(ea, c->x\[3\]\); \}\n'
+                      r'    \{ uint64_t ea = c->x\[0\] \+ 0x0ull; ST32\(ea, \(uint32_t\)c->x\[1\]\); \}')
+    getters = []
+    for fn in functions:
+        for match in re.finditer(getter_pattern, fn[2], re.S):
+            base, offset = match.groups()
+            raw_offset = int(base, 16) + int(offset, 16) - 0x7006200000
+            if (offset == default_delta and
+                    module.rodata[0] <= raw_offset <= sum(module.rodata) - 5 and
+                    module.image[raw_offset:raw_offset + 5] == b'Eden\0' and
+                    init[2].count(f'c->x[1] = (uint64_t)({base}ull);') == 1):
+                getters.append((fn, match[0].split('\n    { uint64_t', 1)[0]))
+    getter, default = one(getters, 'Eden getter')
+    setter_pattern = (f'c->x[0] = (uint64_t)({page}ull);\n'
+                      f'    c->x[0] = (uint64_t)(c->x[0] + {delta}ull);')
+    setter = one([fn for fn in functions if fn != init and setter_pattern in fn[2] and
+                  '(void)(subs64(c, c->x[2], 0x17ull));' in fn[2] and
+                  f'{copy_target}(c);' in fn[2]], 'Eden setter')
+    pattern = address(0) + '\n' + call.replace('(f_[0-9a-f]+)', 'f_' + setter[1])
+    caller, ready = one([(fn, match[0].splitlines()[-1]) for fn in functions
+                         for match in re.finditer(pattern, fn[2])], 'Eden ready hook')
+
+    preserve = (f'    {{ const char *name = (const char *)(uintptr_t)0x{name:x}ull;\n'
+                '      size_t len = strnlen(name, 23);\n'
+                '      if (len && !(len == 4 && !memcmp(name, "Eden", 4))) {\n'
+                '          c->x[1] = (uint64_t)(uintptr_t)name; c->x[2] = xr_20 = len;\n'
+                '      }\n'
+                '    }\n')
+    writes = dict(files)
+    for fn, old, new in (
+            (init, copy[0], copy[0].replace(index_name_end, preserve + index_name_end, 1)),
+            (getter, default, f'    c->x[3] = (uint64_t)(0x{name:x}ull);'),
+            (caller, ready, ready + '\n    { extern void lumiose_mark_trainer_ready(void); lumiose_mark_trainer_ready(); }')):
+        path, _, original, _ = fn
+        if original.count(old) != 1 or writes[path].count(original) != 1:
+            raise RuntimeError('Trainer-name compatibility Eden edit is ambiguous')
+        writes[path] = writes[path].replace(original, original.replace(old, new), 1)
+    for path, text in files:
+        if writes[path] != text:
+            path.write_text(writes[path], encoding='utf-8')
+    print('Preserved the loaded trainer name for the Eden module', flush=True)
+
+
 def patch_generated(work, build_id):
     if (profile_for_build(build_id) or {}).get('module_kind') == 'native':
         source = Path(work) / 'input' / 'exefs' / 'subsdk9'
@@ -217,10 +291,14 @@ def patch_generated(work, build_id):
         return items[0]
     init = one([f for f in functions if '0x54500000ull' in f[2] and
                 'c->x[2] = (uint64_t)(0x0ull);\n    (void)(logic64(c, c->x[3] & 0xfull));' in f[2]], 'initializer')
-    dest = one(re.findall(r'c->x\[0\] = \(uint64_t\)\(0x([0-9a-f]+)ull\);\n'
+    copies = re.findall(r'c->x\[0\] = \(uint64_t\)\(0x([0-9a-f]+)ull\);\n'
                           r'    c->x\[0\] = \(uint64_t\)\(c->x\[0\] \+ (0x[0-9a-f]+)ull\);\n'
                           r'    xr_19 = \(uint64_t\)\(xr_19 \+ (0x[0-9a-f]+)ull\);\n'
-                          r'    c->x\[30\] = 0x([0-9a-f]+)ull; (f_[0-9a-f]+)\(c\);', init[2]), 'copy')
+                          r'    c->x\[30\] = 0x([0-9a-f]+)ull; (f_[0-9a-f]+)\(c\);', init[2])
+    if not copies:
+        patch_eden_name(work, build_id, files, functions, init, one)
+        return
+    dest = one(copies, 'copy')
     base, offset, struct_offset, return_pc, target = dest
     name_addr = f'{int(base, 16) + int(offset, 16):x}'
     getter = one([f for f in functions if 'c->x[4] = (uint32_t)(0x6c81ull);' in f[2] and

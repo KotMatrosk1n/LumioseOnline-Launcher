@@ -44,7 +44,7 @@ bool mic_noise_process(MicNoise *m, int16_t *samples, size_t count) {
             float x = samples[i + c];
             float y = m->ready ? m->output[c][m->position] : 0.0f;
             m->input[c][m->position] = x;
-            m->frame_energy += x * x;
+            m->frame_energy += (float)((double)x * x);  // [Matroskin] Preserve the PCM square's float rounding.
             if (y > 32767.0f) y = 32767.0f;
             if (y < -32768.0f) y = -32768.0f;
             samples[i + c] = (int16_t)y;
@@ -57,8 +57,13 @@ bool mic_noise_process(MicNoise *m, int16_t *samples, size_t count) {
             }
             float level = (float)sqrt(m->frame_energy / (NOISE_FRAME * m->channels));
             double filtered_energy = 0;
-            for (unsigned c = 0; c < m->channels; c++)
-                for (unsigned i = 0; i < NOISE_FRAME; i++) filtered_energy += m->output[c][i] * m->output[c][i];
+            for (unsigned c = 0; c < m->channels; c++) {
+                for (unsigned i = 0; i < NOISE_FRAME; i++) {
+                    float sample = m->output[c][i];
+                    if (!isfinite(sample)) m->output[c][i] = 0.0f;
+                    else filtered_energy += (double)sample * sample;
+                }
+            }
             float filtered_level = (float)sqrt(filtered_energy / (NOISE_FRAME * m->channels));
             m->frame_energy = 0;
             m->level_smooth += 0.1f * (level - m->level_smooth);
