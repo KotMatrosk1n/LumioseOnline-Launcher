@@ -1,4 +1,4 @@
-# Lumiose Online for ZA Recomp v0.1.38.5 (Windows)
+# Lumiose Online for ZA Recomp v0.1.38.6 (Windows)
 
 ## Title screen crash fix
 
@@ -20,16 +20,18 @@ A game lookup can return no entry just after the title screen. The launcher now 
 
 ## Upgrade repair
 
-Windows installations that still use an older prepared game library rebuild it
-once with the animation guard. Keep the preparation window open until it
-finishes. Existing saves, settings and installed mod versions are retained.
+The Windows Launcher checks the installed game library at startup. When its
+version or CPU target differs, the Launcher rebuilds it and reuses the result on
+later launches. Keep the preparation window open until it finishes. Existing
+saves, settings, and the installed mod are retained. Update Now restores the
+previous program files if a replacement fails or an install is interrupted.
 
 ## Bundled mod and future updates
 
-This full Windows archive includes the normal mod,
-**1.5.8 build 8**, and launcher support for future server-delivered mod updates.
+This Windows archive includes signed **Lumiose Online 1.8.2**
+(internal **1.5.9 build 16**) for clean setup when the live manifest is unavailable.
 The bundled mod SHA-256 is:
-`ccf73f151ec203f39cb0f2e49828d046aa699d83273b3c7edb4e9a5f2a3b5786`.
+`2686fde88879b240b10abfab48d66b862d1b61eabbed55e65c8c81a273f212e7`.
 
 Server-delivered raw mod builds are inspected locally to derive their supported
 ABI, camera query locations and switch-table targets. Build IDs identify cached
