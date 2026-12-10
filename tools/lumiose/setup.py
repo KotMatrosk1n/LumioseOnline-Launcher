@@ -28,7 +28,10 @@ def main():
     ap.add_argument('--zig', required=True, type=Path, help='ZA Recomp zig directory')
     ap.add_argument('--server', required=True, help='Lumiose relay address and port')
     ap.add_argument('--candidate', type=Path, help='the subsdk9 to prepare (the release mod on the card); default: the bundled copy')
+    ap.add_argument('--recomp-release', nargs=2, metavar=('VERSION_CODE', 'SHA256'))
     args = ap.parse_args()
+    if args.recomp_release and (not WINDOWS or args.candidate is None):
+        ap.error('a Windows Recomp release requires an explicit candidate on Windows')
     install, zig = args.install.resolve(), args.zig.resolve()
     game = install / 'extracted'
     exe = install / EXECUTABLE
@@ -59,6 +62,11 @@ def main():
            '--cache', str(game / '.gamebuild'), '--work', str(work)]
     if profile_path is not None:
         cmd += ['--compatibility-profile', str(profile_path)]
+    if args.recomp_release:
+        version_code, expected_hash = args.recomp_release
+        if info['download_sha256'] != expected_hash:
+            raise RuntimeError('The candidate differs from the signed Windows Recomp release')
+        cmd += ['--recomp-version', version_code]
     if subprocess.run(cmd, cwd=ROOT).returncode: raise RuntimeError(f'Preparation failed; see {work}')
     result = json.loads((work / 'prepared.json').read_text())
     if sha(candidate) != info['download_sha256'] or sha(work / 'input/exefs/subsdk9') != info['base_sha256']:
@@ -86,6 +94,8 @@ def main():
               'zig': str(zig), 'cache': str(game / '.gamebuild'), 'server': args.server}
     state = {'build_id': result['build_id'], 'version': result['version'], 'version_dir': version_dir,
              'compat_revision': PREPARED_COMPAT_REVISION, 'download_hash': seen, 'active_hashes': {name: sha(dest / name) for _, name in files}}
+    if args.recomp_release:
+        state['windows_recomp'] = True
     (mod / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
     tmp = state_path.with_suffix('.tmp')
     tmp.write_text(json.dumps(state, indent=2) + '\n')

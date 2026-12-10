@@ -55,22 +55,23 @@ def prepared_mod_transition_allowed(version, state, *, refresh, downloaded,
     return False
 
 
-def launch(config_path, prepare_only=False, *, check_updates=True):
+def launch(config_path, prepare_only=False, *, check_updates=True, windows_recomp=None):
     cfg = json.loads(config_path.read_text(encoding='utf-8'))
     install = Path(cfg['install']).resolve()
     game = install / 'extracted'
     mod_dir = install / 'lumiose'
     state_path = mod_dir / 'update-state.json'
-    candidate = install / 'save' / 'sdcard' / 'atmosphere' / 'contents' / '0100F43008C44000' / 'exefs' / 'subsdk9'
+    card_module = install / 'save' / 'sdcard' / 'atmosphere' / 'contents' / '0100F43008C44000' / 'exefs' / 'subsdk9'
     if not state_path.is_file():
         raise PlayerError('Update setup is incomplete; no mod was started')
     state = json.loads(state_path.read_text(encoding='utf-8'))
+    recomp_active = WINDOWS and state.get('windows_recomp') is True
     mod_id = mod_dir / (GAME_LIBRARY + '.id')
     id_file = game / (GAME_LIBRARY + '.id')
     if not mod_id.is_file() or not id_file.is_file():
         raise PlayerError('The game-code identification file is missing')
     baseline = state.get('download_hash')
-    current_hash = digest(candidate)
+    card_hash = digest(card_module)
     active_name = state.get('version_dir')
     if active_name and Path(active_name).name != active_name:
         raise RuntimeError('Invalid active update path')
@@ -80,27 +81,37 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
     if not active_id.is_file():  # older prepared versions kept this file only in lumiose/
         active_id = mod_id
     game_rebuild = digest(active_id) != digest(id_file)
-    if (current_hash and current_hash != baseline and not state.get('force_rebuild_same_module') and
-            current_hash == state.get('active_hashes', {}).get('subsdk9')):
-        if digest(active_module) != current_hash:
+    if (card_hash and card_hash != baseline and not state.get('force_rebuild_same_module') and
+            card_hash == state.get('active_hashes', {}).get('subsdk9')):
+        if digest(active_module) != card_hash:
             raise RuntimeError('The active mod failed verification')
-        state['download_hash'] = current_hash
+        state['download_hash'] = card_hash
         write_state(state_path, state)
-        baseline = current_hash
+        baseline = card_hash
     # Rebuild previously prepared Linux modules once with the same volatile
     # guest-memory accesses used by the standard game build. Windows keeps its
     # existing one-time 1.3.11 switch-table refresh.
-    downloaded = bool(current_hash and current_hash != baseline)
     linux_refresh = not WINDOWS and state.get('compat_revision', 0) < 2
     switch_refresh = (state.get('build_id') == 'c754ba10deedfed696a55010c8dd9131c508a647'
                       and state.get('compat_revision', 0) < 1)
     # [Matroskin] Refresh an existing Windows install even if its mod and base game IDs stayed the same.
     windows_refresh = WINDOWS and state.get('compat_revision', 0) < PREPARED_COMPAT_REVISION
-    for downloaded in (True, False) if downloaded else (False,):
-        refresh = not downloaded and (linux_refresh or switch_refresh or game_rebuild or windows_refresh)
-        if not downloaded and not refresh:
-            break
-        if refresh:
+    sources = []
+    if WINDOWS and windows_recomp is not None:
+        sources.append('windows_recomp')
+    if card_hash and card_hash != baseline:
+        sources.append('card')
+    if linux_refresh or switch_refresh or game_rebuild or windows_refresh:
+        sources.append('refresh')
+    for source in sources:
+        migrating = source == 'windows_recomp'
+        downloaded = source == 'card'
+        refresh = source == 'refresh'
+        if migrating:
+            candidate, current_hash = windows_recomp.path, windows_recomp.sha256
+        elif downloaded:
+            candidate, current_hash = card_module, card_hash
+        else:
             current_hash = digest(active_module)
             if current_hash is None or current_hash != state.get('active_hashes', {}).get('subsdk9'):
                 raise RuntimeError('The active mod failed verification')
@@ -122,6 +133,10 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
                    '--zig', cfg['zig'], '--cache', cfg['cache'], '--work', str(work)]
             if profile_path is not None:
                 cmd += ['--compatibility-profile', str(profile_path)]
+            if migrating:
+                cmd += ['--recomp-version', str(windows_recomp.version_code)]
+            elif recomp_active:
+                cmd += ['--recomp-only']
             if subprocess.run(cmd, cwd=ROOT).returncode:
                 raise RuntimeError(f'The update could not be prepared. Details are in {work}')
             if digest(candidate) != current_hash:
@@ -162,9 +177,11 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
                     shutil.copy2(src, stage / dst)
                     if digest(src) != digest(stage / dst): raise RuntimeError('An update file failed verification')
                 os.replace(stage, target)
-            state = {'download_hash': baseline if refresh else current_hash, 'build_id': build_id, 'version': version, 'version_dir': name,
+            state = {'download_hash': current_hash if downloaded else baseline, 'build_id': build_id, 'version': version, 'version_dir': name,
                      'compat_revision': PREPARED_COMPAT_REVISION,
                      'active_hashes': {dst: digest(target / dst) for _, dst in files}}
+            if migrating or recomp_active:
+                state['windows_recomp'] = True
             # The pointer is the only active-state change, after all three files exist.
             write_state(state_path, state)
             # This directory was created solely for this preparation attempt.
@@ -172,8 +189,12 @@ def launch(config_path, prepare_only=False, *, check_updates=True):
             except OSError: pass  # A leftover build cache is safe to remove later.
             print('Lumiose update prepared and applied.', flush=True)
             break
-        except StaleCandidate as exc:
-            if not downloaded:
+        except (OSError, RuntimeError, ValueError) as exc:
+            if migrating or (recomp_active and downloaded and not isinstance(exc, StaleCandidate)):
+                # [Matroskin] Keep the active version when a candidate fails Windows Recomp preparation.
+                print(f'Windows Recomp preparation did not finish. Keeping the current mod. ({exc})', flush=True)
+                continue
+            if not downloaded or not isinstance(exc, StaleCandidate):
                 raise
             # Remember the stale download, then apply any required refresh to the active build.
             print(str(exc), flush=True)

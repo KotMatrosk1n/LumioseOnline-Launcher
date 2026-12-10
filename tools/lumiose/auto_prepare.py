@@ -114,7 +114,7 @@ def smoke_version(contents, expected_platform=2):
     return [int(x) for x in version.groups()[:4]]
 
 
-def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, secs=60):
+def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, secs=60, expected_platform=None):
     env = os.environ.copy()
     env.update(LARECOMP_DATA_ROOT=str(work), LARECOMP_SAVE_DIR=str(work / 'isolated-save'),
                LARECOMP_NO_LAUNCHER='1', LARECOMP_HIDDEN='1', LARECOMP_NO_UPDATE_CHECK='1',
@@ -137,6 +137,8 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
     env['PATH'] = str(exe.parent) + os.pathsep + env.get('PATH', '')
     log = work / ('capture.log' if snapshot else 'smoke.log')
     runtime_log = work / 'logs' / 'play.log'
+    if expected_platform is None:
+        expected_platform = 3 if (profile_for_build(build_id) or {}).get('module_kind') == 'native' else 2
     for attempt in range(2):
         retry = False
         # The runtime can redirect stderr after rt_paths_init() to its owned
@@ -173,7 +175,7 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
                         if snapshot and '[lumiose test] wrote local module snapshots' in contents:
                             return
                         if not snapshot:
-                            version = smoke_version(contents, expected_platform=3 if (profile_for_build(build_id) or {}).get('module_kind') == 'native' else 2)
+                            version = smoke_version(contents, expected_platform=expected_platform)
                             if version is not None:
                                 return version
                     time.sleep(1)
@@ -351,7 +353,14 @@ def main():
     for arg in ('candidate', 'reference', 'game', 'vanilla', 'exe', 'zig', 'cache', 'work'):
         p.add_argument('--' + arg, type=Path, required=True)
     p.add_argument('--compatibility-profile', type=Path)
+    p.add_argument('--recomp-version', type=int)
+    p.add_argument('--recomp-only', action='store_true')
     a = p.parse_args()
+    require_recomp = a.recomp_only or a.recomp_version is not None
+    if require_recomp and not WINDOWS:
+        p.error('Windows Recomp preparation requires Windows')
+    if a.recomp_version is not None and not 1 <= a.recomp_version <= 0xFFFFFFFF:
+        p.error('invalid Windows Recomp release version')
     for name in ('candidate', 'reference', 'game', 'vanilla', 'exe', 'zig', 'cache', 'work'):
         setattr(a, name, getattr(a, name).resolve())
     a.work.mkdir(parents=True, exist_ok=True)
@@ -439,8 +448,12 @@ def main():
         scoped = animation_safety.prepare(a.work, scoped)
     build_env = dict(env, LUMIOSE_GAME_GEN=str(scoped)) if scoped is not None else env
     run([py, str(ROOT / 'tools/lumiose/build_patched_game.py')], build_env, a.work / 'build_patched_game.py.log')
+    # [Matroskin] Verify the running platform and version against the signed Windows release before publishing the result.
+    smoke_options = {'expected_platform': 3} if require_recomp else {}
     version = capture(a.exe, a.game, a.work, staged / 'subsdk9', a.work / MODULE_LIBRARY, a.work / GAME_LIBRARY,
-                      candidate.build_id, snapshot=False)
+                      candidate.build_id, snapshot=False, **smoke_options)
+    if a.recomp_version is not None and list(a.recomp_version.to_bytes(4, 'big')) != version:
+        raise RuntimeError('The running mod version differs from the signed Windows Recomp release')
     try:
         save_cache(cache_root, a.work)
     except Exception as e:
