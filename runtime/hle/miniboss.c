@@ -291,9 +291,10 @@ static void life_tick(uint64_t frame) {
     LOG("[mb-life] component at +%#llx\n", off);
     uint64_t comp = LD64(scan_latest() + off);
     if (comp < HEAP_BASE || comp + 0x100 > HEAP_BASE + HEAP_MAX) return;
-    char line[2048];
-    int n = 0;
-    for (int i = 0; i < 0x100; i += 2) n += snprintf(line + n, sizeof line - n, "%x:%d ", i, *(int16_t *)(uintptr_t)(comp + i));
+    char line[2048] = "";
+    size_t n = 0;
+    for (unsigned i = 0; i < 0x100; i += 2)
+        if (!rt_appendf(line, sizeof line, &n, "%x:%d ", i, *(int16_t *)(uintptr_t)(comp + i))) break;
     LOG("[mb-life] f%llu %llx: %s\n", (unsigned long long)frame, (unsigned long long)comp, line);
     if (set) *(int16_t *)(uintptr_t)(comp + field) = (int16_t)val;
     if (ENV("LARECOMP_MB_SMDUMP")) {  // (RE: a state machine's raw entries)

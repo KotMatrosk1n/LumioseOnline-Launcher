@@ -29,6 +29,9 @@ APPROVED_BUNDLED_MODS = {
         # 11-26: 1.5.9 build 10 launcher release (release/1.5.9r10l, U3 ReadOnce build), Eden subsdk9, sha256 450305e8...
         '450305e892789cf2294505efefbaeef0ad34cee8fca3c4a51974eb694277e353':
             '0732d8e8cec80a2cbc29acfcbb83d271c8d239dd000000000000000000000000',
+        # [Matroskin] Keep the signed build 16 available when first setup cannot reach the live manifest.
+        '2686fde88879b240b10abfab48d66b862d1b61eabbed55e65c8c81a273f212e7':
+            'b0c19bc79cb6574bb2463d81656b6e266a039fb0000000000000000000000000',
     },
 }
 

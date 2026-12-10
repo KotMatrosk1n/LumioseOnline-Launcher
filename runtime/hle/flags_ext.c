@@ -112,13 +112,13 @@ void flags_ext_save_read(const char *path, uint64_t addr, int64_t off, int64_t s
         char old[1200];  // its flags are the player's latest - taken while it's newer than the committed sidecar
         struct stat so, sn;
         snprintf(old, sizeof old, "%s.pending.flagsx", save);
-        if (!stat(old, &so) && (!f || (!stat(sc, &sn) && so.st_mtime > sn.st_mtime))) {
-            FILE *fo = fopen(old, "rb");
-            if (fo) {
+        FILE *fo = fopen(old, "rb");
+        if (fo) {
+            if (!fstat(fileno(fo), &so) && (!f || (!fstat(fileno(f), &sn) && so.st_mtime > sn.st_mtime))) {
                 if (f) fclose(f);
                 f = fo;
                 LOG("[flags] extra flags from %s (left by an earlier build)\n", old);
-            }
+            } else fclose(fo);
         }
     }
     if (f) {

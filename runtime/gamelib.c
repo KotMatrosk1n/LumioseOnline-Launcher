@@ -70,6 +70,14 @@ bool gamelib_present(const char *game_dir) {
     return false;
 }
 
+#ifdef _WIN32
+int gamelib_print_expected_id(const char *game_dir) {
+    char id[GAMELIB_FULL_ID_SIZE];
+    if (!gamelib_full_id(game_dir, id, sizeof id)) return 1;
+    return puts(id) == EOF || fflush(stdout) == EOF;
+}
+#endif
+
 static const GameLibTables *open_lib(const char *path, const char *want) {
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(path);

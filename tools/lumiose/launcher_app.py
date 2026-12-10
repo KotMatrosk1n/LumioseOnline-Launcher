@@ -4,8 +4,10 @@ It is started by entry.py, the boot shim, which counts the starts and rolls this
 main() returns RESTART when the Python layer must start again (its files were updated).
 """
 import json
+import mmap
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import shutil
@@ -19,12 +21,13 @@ LAUNCHER_VERSION = 'v0.1.38.5'
 DEFAULT_SERVER = '135.148.167.226:27777'
 sys.path[:0] = [str(ROOT / 'python-deps'), str(ROOT / 'tools' / 'lumiose')]
 from auto_launch import launch
-from platform_paths import EXECUTABLE, GAME_LIBRARY, lock_file
+from platform_paths import WINDOWS, EXECUTABLE, GAME_LIBRARY, lock_file
 import selfupdate
 import boot
 RESTART = boot.RESTART
 HEALTHY = boot.HEALTHY
 NEUTRAL = boot.NEUTRAL
+GAME_LIBRARY_QUERY = '--lumiose-game-library-id'
 
 
 def log_event(message):
@@ -93,6 +96,40 @@ def _config_server(config) -> str:
         return ''
 
 
+def expected_game_library_id():
+    executable = ROOT / EXECUTABLE
+    if not WINDOWS or not executable.is_file():
+        return None
+    # [Matroskin] An older executable can open its normal window when given an unknown option.
+    with executable.open('rb') as program:
+        if os.fstat(program.fileno()).st_size == 0:
+            return None
+        with mmap.mmap(program.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            if image.find(GAME_LIBRARY_QUERY.encode('ascii') + b'\0') < 0:
+                return None
+    if not (ROOT / 'extracted/exefs/main').is_file():
+        return ''
+    try:
+        result = subprocess.run([str(executable), GAME_LIBRARY_QUERY], cwd=ROOT, capture_output=True,
+                                check=True, timeout=15, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise boot.PlayerError('The Launcher could not check which game library it needs. Restart the Launcher and try again.') from exc
+    identifier = result.stdout.strip()
+    if not re.fullmatch(rb'(?:[0-9a-f]{16}|dev)(?:-v2)?-[0-9A-F]{16}', identifier):
+        raise boot.PlayerError('The Launcher returned an invalid game library ID.')
+    return identifier.decode('ascii')
+
+
+def game_library_matches(expected):
+    library = ROOT / 'extracted' / GAME_LIBRARY
+    if not expected or not library.is_file():
+        return False
+    try:
+        return library.with_suffix(library.suffix + '.id').read_text(encoding='ascii').strip() == expected
+    except (FileNotFoundError, UnicodeError):
+        return False
+
+
 def main():
     """Returns boot.RESTART (start again), boot.HEALTHY (the update was verified and the game was started), or
     boot.NEUTRAL (the game was started, the update was not verified). Raises boot.PlayerError for player-side problems and
@@ -142,9 +179,12 @@ def main():
     show_version('Lumiose Online ' + release.version if release.version else 'Lumiose Online')
 
     try:
-        if current_revision != GAME_CODE_REVISION:
+        revision_changed = current_revision != GAME_CODE_REVISION
+        expected = expected_game_library_id()
+        game_code_changed = expected is not None and not game_library_matches(expected)
+        if revision_changed or game_code_changed:
             (ROOT / 'textures/prompts/.made').unlink(missing_ok=True)
-        if first_setup or current_revision != GAME_CODE_REVISION:
+        if first_setup or revision_changed or game_code_changed:
             print('Checking game setup for this launcher. Keep this window open.', flush=True)
             if first_setup:
                 print('Choose your own Pokémon Legends Z-A 2.0.2 game files; Lumiose will prepare automatically.', flush=True)
@@ -165,6 +205,8 @@ def main():
                 result = subprocess.run([str(ROOT / EXECUTABLE), str(ROOT / 'extracted')], cwd=ROOT, env=env)
                 if result.returncode or not done.is_file() or not (ROOT / 'extracted' / (GAME_LIBRARY + '.id')).is_file():
                     raise boot.PlayerError('Game setup was not completed. Start Lumiose Online again when you are ready.')
+            if expected is not None and not game_library_matches(expected_game_library_id()):
+                raise boot.PlayerError('Game setup did not build the required game library. Start Lumiose Online again.')
             log_event('Game setup check completed')
         check_game_version()  # 11-22: 2.0.2 only, with the fix, before any preparation
         if first_setup:
@@ -190,7 +232,9 @@ def main():
     except (OSError, ValueError) as exc:
         raise boot.PlayerError('Lumiose could not prepare its local files (%s). Your save files have not been changed.' % exc) from exc
     prepare_only = os.environ.get('LUMIOSE_RELEASE_TEST_PREPARE_ONLY') == '1'
-    log_event('Checking active Lumiose build')
+    version = selfupdate.active_mod_version(ROOT)
+    if version is not None:
+        log_event(f'Checking active Lumiose {version >> 24}.{version >> 16 & 255}.{version >> 8 & 255} build {version & 255}')
     boot.set_phase(ROOT, 'prepare')
     try:
         launch(config, prepare_only=prepare_only, check_updates=check_updates)

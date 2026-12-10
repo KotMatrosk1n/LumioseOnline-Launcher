@@ -237,10 +237,10 @@ static void *update_thread(void *) {
 // ------------------------------------------------------------------ updater (Windows, #75)
 // "Update now" on the start screen: the release's zip from GitHub (its own download link - counted there like a click,
 // no server of ours), unpacked by Windows' tar into <program folder>/_update, and its files moved over the program's.
-// A file in use (this exe, its DLLs) can be renamed but not overwritten: the old one becomes <name>.old (deleted at
-// the next start). The player's larecomp.ini is never replaced; the data folder (extracted game and its compiled code,
-// saves, caches, mods) is elsewhere or not in the zip, untouched - only a release that changes the game code's id
-// compiles it again. Then the program starts again. Any failure: a message, the files as they were, the download page.
+// [Matroskin] Keep replaced files in _update until the transaction commits. Preserve the player's larecomp.ini.
+// The data folder holds the extracted game, compiled game code, saves, caches, and mods.
+// A release that changes the game code ID triggers recompilation on the next launch.
+// Relaunch after a successful update. On failure, restore the previous program files before a retry.
 enum { UPD_IDLE, UPD_DOWNLOAD, UPD_UNPACK, UPD_INSTALL, UPD_DONE, UPD_FAILED };
 static std::atomic<int> g_upd_state{UPD_IDLE};
 static std::string g_upd_error;  // (g_update_lock)
@@ -249,9 +249,84 @@ static bool g_update_go;         // "Update now" clicked (the start screen's thr
 static std::string g_updated_tag;  // this run follows an update to it ("Updated to version ..." on the bar; g_update_lock)
 
 #ifdef _WIN32
+#include <windows.h>
 #include <filesystem>
+#include <fstream>
 namespace fs = std::filesystem;
 static fs::path u8p(const std::string &s) { return fs::u8path(s); }
+
+// [Matroskin] Keep startup recovery and an update in separate launchers from touching the same files at once.
+struct UpdateFileLock {
+    HANDLE handle;
+    explicit UpdateFileLock(const fs::path &dir)
+        : handle(CreateFileW((dir / "_update.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr)) {}
+    ~UpdateFileLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    explicit operator bool() const { return handle != INVALID_HANDLE_VALUE; }
+    UpdateFileLock(const UpdateFileLock &) = delete;
+    UpdateFileLock &operator=(const UpdateFileLock &) = delete;
+};
+
+struct UpdateFile {
+    fs::path relative;
+    bool had_original;
+};
+
+static bool update_relative_path(const fs::path &path) {
+    if (path.empty() || path.has_root_path()) return false;
+    for (const auto &part : path) if (part.empty() || part == "." || part == "..") return false;
+    const auto top = *path.begin();
+    return _wcsicmp(top.c_str(), L"_update") && _wcsicmp(top.c_str(), L"_update.lock") &&
+           _wcsicmp(top.c_str(), L"_updated.txt");
+}
+
+static bool update_move(const fs::path &from, const fs::path &to) {
+    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+    auto error = GetLastError();
+    rt_launcher_log("[update] could not move %s to %s (Windows error %lu)\n",
+                    from.u8string().c_str(), to.u8string().c_str(), (unsigned long)error);
+    return false;
+}
+
+// [Matroskin] The pending plan is published before any move. The staged and backup paths show which
+// moves finished, so the same rollback works after a failed move, a retry, or an interrupted launcher.
+static bool update_rollback(const fs::path &dir, const fs::path &work) {
+    const auto pending = work / "pending.txt";
+    std::error_code ec;
+    if (!fs::exists(pending, ec)) return !ec;
+    std::ifstream plan(pending, std::ios::binary);
+    std::vector<UpdateFile> files;
+    for (std::string line; std::getline(plan, line);) {
+        if (line.size() < 3 || (line[0] != '0' && line[0] != '1') || line[1] != '\t') return false;
+        auto relative = u8p(line.substr(2));
+        if (!update_relative_path(relative)) return false;
+        files.push_back({relative, line[0] == '1'});
+    }
+    if (!plan.eof() || plan.bad() || files.empty()) return false;
+    plan.close();
+
+    bool restored = true;
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+        const auto staged = work / "ZA Recomp" / it->relative;
+        const auto backup = work / "backup" / it->relative;
+        const auto installed = dir / it->relative;
+        const bool has_staged = fs::exists(staged, ec);
+        if (ec) { restored = false; continue; }
+        const bool has_backup = fs::exists(backup, ec);
+        if (ec) { restored = false; continue; }
+
+        if (!has_staged) {
+            if ((it->had_original && !has_backup) || !update_move(installed, staged)) {
+                restored = false;
+                continue;
+            }
+        }
+        if (has_backup && !update_move(backup, installed)) restored = false;
+    }
+    if (!restored || !fs::remove(pending, ec)) return false;
+    rt_launcher_log("[update] restored the previous program files\n");
+    return true;
+}
 
 static void upd_fail(const char *what) {
     rt_launcher_log("[update] failed: %s\n", what);
@@ -261,14 +336,30 @@ static void upd_fail(const char *what) {
     g_upd_state = UPD_FAILED;
 }
 
+static void *update_install_failed(const fs::path &dir, const fs::path &work, const char *why) {
+    if (!update_rollback(dir, work)) {
+        rt_launcher_log("[update] rollback incomplete after %s; saved files are in %s\n", why, work.u8string().c_str());
+        upd_fail("the update couldn't restore all files; close other programs and retry to restore them");
+    } else {
+        upd_fail(why);
+    }
+    return NULL;
+}
+
 static void *upd_thread(void *) {
     pthread_mutex_lock(&g_update_lock);
     std::string url = g_update_url, tag = g_update_tag;
     pthread_mutex_unlock(&g_update_lock);
     std::string dir = rt_exe_dir(), work = dir + "\\_update", zip = work + "\\" UPDATE_ASSET;
+    const fs::path destination = u8p(dir), workspace = u8p(work);
+    const UpdateFileLock lock(destination);
+    if (!lock) return upd_fail("another launcher is using the update folder"), (void *)NULL;
+    if (!update_rollback(destination, workspace))
+        return upd_fail("the previous update couldn't restore all files; close other programs and retry"), (void *)NULL;
     std::error_code ec;
-    fs::remove_all(u8p(work), ec);
-    fs::create_directories(u8p(work), ec);
+    fs::remove_all(workspace, ec);
+    if (ec) return upd_fail("can't clear the previous _update folder"), (void *)NULL;
+    fs::create_directories(workspace, ec);
     if (ec) return upd_fail("can't create the _update folder next to the program"), (void *)NULL;
     const char *sr = getenv("SystemRoot");
     std::string sys = std::string(sr ? sr : "C:\\Windows") + "\\System32\\";
@@ -291,36 +382,50 @@ static void *upd_thread(void *) {
         PlatProc p = plat_spawn(av, NULL, false);
         if (!p || plat_proc_wait(p, true) != 0) return upd_fail("the zip couldn't be unpacked"), (void *)NULL;
     }
-    fs::path src = u8p(work) / u8p("ZA Recomp");
-    if (!fs::exists(src / "lasrecomp.exe")) return upd_fail("the zip isn't a ZA Recomp release"), (void *)NULL;
+    const auto src = workspace / "ZA Recomp";
+    if (!fs::is_regular_file(src / "lasrecomp.exe", ec)) return upd_fail("the zip isn't a ZA Recomp release"), (void *)NULL;
     g_upd_state = UPD_INSTALL;
-    // every file first: a half-moved update would mix two versions - moves only once the list is complete
-    std::vector<fs::path> files;
-    for (auto it = fs::recursive_directory_iterator(src, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-        if (it->is_regular_file(ec)) files.push_back(fs::relative(it->path(), src, ec));
-    if (ec || files.empty()) return upd_fail("the unpacked files can't be listed"), (void *)NULL;
-    int moved = 0, kept = 0;
-    for (const fs::path &rel : files) {
-        fs::path to = u8p(dir) / rel, from = src / rel;
-        if (rel == u8p("larecomp.ini") && fs::exists(to)) { kept++; continue; }  // (the player's settings)
-        fs::create_directories(to.parent_path(), ec);
-        if (fs::exists(to)) {
-            fs::path old = to;
-            old += ".old";
-            fs::remove(old, ec);
-            if (fs::exists(old)) {  // (an .old still in use: another name)
-                old = to;
-                old += "." + std::to_string((long long)time(NULL)) + ".old";
-            }
-            fs::rename(to, old, ec);
-            if (ec) { rt_launcher_log("[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a program file couldn't be replaced (in use?)"), (void *)NULL; }
-        }
-        fs::rename(from, to, ec);
-        if (ec) { rt_launcher_log("[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a new file couldn't be put in place"), (void *)NULL; }
-        moved++;
+    std::vector<UpdateFile> files;
+    int kept = 0;
+    for (auto it = fs::recursive_directory_iterator(src, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) { if (ec) break; continue; }
+        const auto relative = it->path().lexically_relative(src);
+        const auto target = destination / relative;
+        if (!update_relative_path(relative) || relative.u8string().find_first_of("\t\r\n") != std::string::npos)
+            return upd_fail("the zip contains an invalid program path"), (void *)NULL;
+        const bool exists = fs::exists(target, ec);
+        if (ec) break;
+        if (exists && _wcsicmp(relative.c_str(), L"larecomp.ini") == 0) { kept++; continue; }
+        if (exists && !fs::is_regular_file(target, ec))
+            return upd_fail("a program file is blocked by an existing folder"), (void *)NULL;
+        files.push_back({relative, exists});
     }
-    fs::remove_all(u8p(work), ec);
-    rt_launcher_log("[update] %s installed: %d files (%d of the player's kept)\n", tag.c_str(), moved, kept);
+    if (ec || files.empty()) return upd_fail("the unpacked files can't be listed"), (void *)NULL;
+
+    const auto draft = workspace / "plan.txt", pending = workspace / "pending.txt";
+    std::ofstream plan(draft, std::ios::binary);
+    for (const auto &file : files) plan << (file.had_original ? '1' : '0') << '\t' << file.relative.u8string() << '\n';
+    plan.close();
+    if (!plan || !update_move(draft, pending)) return upd_fail("can't record the previous program files"), (void *)NULL;
+
+    // [Matroskin] Reserve all old files before installing the first new file. A late file lock
+    // can then be rolled back without a single replacement ever having gone live.
+    for (const auto &file : files) {
+        if (!file.had_original) continue;
+        const auto backup = workspace / "backup" / file.relative;
+        fs::create_directories(backup.parent_path(), ec);
+        if (ec || !update_move(destination / file.relative, backup))
+            return update_install_failed(destination, workspace, "a program file couldn't be replaced (in use?)");
+    }
+    for (const auto &file : files) {
+        const auto target = destination / file.relative;
+        fs::create_directories(target.parent_path(), ec);
+        if (ec || !update_move(src / file.relative, target))
+            return update_install_failed(destination, workspace, "a new file couldn't be put in place");
+    }
+    if (!update_move(pending, workspace / "committed.txt"))
+        return update_install_failed(destination, workspace, "the update couldn't be committed");
+    rt_launcher_log("[update] %s installed: %zu files (%d of the player's kept)\n", tag.c_str(), files.size(), kept);
     if (FILE *f = fopen((dir + "\\_updated.txt").c_str(), "wb")) { fputs(tag.c_str(), f); fclose(f); }  // (the next run says so)
     g_upd_state = UPD_DONE;
     return NULL;
@@ -330,6 +435,12 @@ static void *upd_thread(void *) {
 static void *upd_cleanup(void *) {
     std::error_code ec;
     fs::path dir = u8p(rt_exe_dir());
+    const UpdateFileLock lock(dir);
+    if (!lock) return NULL;
+    if (!update_rollback(dir, dir / "_update")) {
+        rt_launcher_log("[update] startup couldn't finish restoring the previous program files\n");
+        return NULL;
+    }
     fs::remove_all(dir / "_update", ec);
     std::string note = (dir / "_updated.txt").u8string();
     if (FILE *f = fopen(note.c_str(), "rb")) {
@@ -347,7 +458,7 @@ static void *upd_cleanup(void *) {
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) {
             std::string name = it->path().filename().u8string();
-            if (name == "extracted" || name == "save" || name == "cache" || name == "mods" || name == "textures" || name == "logs")
+            if (name == "extracted" || name == "save" || name == "cache" || name == "mods" || name == "textures" || name == "logs" || name == "_update")
                 it.disable_recursion_pending();
             continue;
         }
@@ -355,6 +466,11 @@ static void *upd_cleanup(void *) {
     }
     if (n) rt_launcher_log("[update] %d replaced files deleted\n", n);
     return NULL;
+}
+
+static void *update_prepare(void *) {
+    upd_cleanup(NULL);
+    return update_thread(NULL);
 }
 #elif defined(__linux__)
 // Download and install through the packaged Python helper. The helper verifies
@@ -2374,9 +2490,10 @@ extern "C" void launcher_run(const char *root) {
     if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK")) {
         update_checked = true;
         pthread_t t;
-        if (pthread_create(&t, NULL, update_thread, NULL) == 0) pthread_detach(t);
 #ifdef _WIN32
-        if (pthread_create(&t, NULL, upd_cleanup, NULL) == 0) pthread_detach(t);
+        if (pthread_create(&t, NULL, update_prepare, NULL) == 0) pthread_detach(t);
+#else
+        if (pthread_create(&t, NULL, update_thread, NULL) == 0) pthread_detach(t);
 #endif
     }
     ui_window_init();

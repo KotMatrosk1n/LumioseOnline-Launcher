@@ -25,6 +25,23 @@ static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt,
 #define LOG(...) rt_log(__VA_ARGS__)
 #define FATAL(...) (rt_fatal_msg(__VA_ARGS__), rt_fatal_trace())  // (runtime/crash_explain.c keeps the line)
 
+// [Matroskin] On failure keep the complete text already written.
+static inline bool __attribute__((format(printf, 4, 5))) rt_appendf(
+    char *text, size_t capacity, size_t *used, const char *fmt, ...) {
+    if (*used >= capacity) return false;
+    size_t remaining = capacity - *used;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(text + *used, remaining, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= remaining) {
+        text[*used] = '\0';
+        return false;
+    }
+    *used += (size_t)n;
+    return true;
+}
+
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
 // guest lives in a 12.5 GB window at 0x70_0000_0000 claimed at startup (see main.c).

@@ -2002,14 +2002,21 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                     sp(&c->body, "        if (fw != 0xFFFFFFFFu) { atomicAnd(gfast_.w[fw], ~(0x%xu << sh)); atomicOr(gfast_.w[fw], v); }\n", m);
                     sp(&c->body, "        else { GMAND(uint(ga >> 2), ~(0x%xu << sh)); GMOR(uint(ga >> 2), v); } }\n", m);
                 } else if (lazy_wide) {
-                    for (int k = 0; k < nw; k++) sp(&c->body, "      if (fw != 0xFFFFFFFFu) gfast_.w[fw + %du] = %s;\n", k, R(d == RZ ? RZ : d + k));
+                    char operand[16];
+                    for (int k = 0; k < nw; k++)
+                        sp(&c->body, "      if (fw != 0xFFFFFFFFu) gfast_.w[fw + %du] = %s;\n",
+                           k, reg(c, d + k < RZ ? d + k : RZ, operand));
                     sp(&c->body, "      if (fw == 0xFFFFFFFFu && ok) GMW%d(uint(ga >> 2), uvec%d(", nw, nw);
-                    for (int k = 0; k < nw; k++) sp(&c->body, "%s%s", k ? ", " : "", R(d == RZ ? RZ : d + k));
+                    for (int k = 0; k < nw; k++)
+                        sp(&c->body, "%s%s", k ? ", " : "", reg(c, d + k < RZ ? d + k : RZ, operand));
                     sp(&c->body, "));\n");
                 } else {
-                    for (int k = 0; k < nw; k++)
+                    char operand[16];
+                    for (int k = 0; k < nw; k++) {
+                        const char *value = reg(c, d + k < RZ ? d + k : RZ, operand);
                         sp(&c->body, "      if (fw != 0xFFFFFFFFu) gfast_.w[fw + %du] = %s; else if (ok) GMW(uint(ga >> 2) + %du, %s);\n", k,
-                           R(d == RZ ? RZ : d + k), k, R(d == RZ ? RZ : d + k));
+                           value, k, value);
+                    }
                 }
             }
         } else if (c->glsl) {  // 32-bit words (GMR / GMW / GMAND / GMOR: the prelude); sub-word accesses within the containing word
@@ -2036,17 +2043,20 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             } else {
                 c->uses_gmem_store = true;
                 c->info->uses_gmem_store = true;  // (the draw marks the pages it stores to: vertex cache copies go stale)
+                char operand[16];
                 if (size < 4)
                     sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; GMAND(wi, ~(0x%xu << sh)); "
                        "GMOR(wi, (%s & 0x%xu) << sh); }\n", size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d),
                        size < 2 ? 0xFFu : 0xFFFFu);
                 else if (lazy_wide) {
                     sp(&c->body, "      if (ok) GMW%d(uint(ga >> 2), uvec%d(", nw, nw);
-                    for (int k = 0; k < nw; k++) sp(&c->body, "%s%s", k ? ", " : "", R(d == RZ ? RZ : d + k));
+                    for (int k = 0; k < nw; k++)
+                        sp(&c->body, "%s%s", k ? ", " : "", reg(c, d + k < RZ ? d + k : RZ, operand));
                     sp(&c->body, "));\n");
                 } else
                     for (int k = 0; k < nw; k++)
-                        sp(&c->body, "      if (ok) GMW(uint(ga >> 2) + %du, %s);\n", k, R(d == RZ ? RZ : d + k));
+                        sp(&c->body, "      if (ok) GMW(uint(ga >> 2) + %du, %s);\n",
+                           k, reg(c, d + k < RZ ? d + k : RZ, operand));
             }
         } else if (!store) {
             if (size < 4) {
@@ -2056,11 +2066,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                     if (d != RZ && d + k < RZ) { c->reg_used[d + k] = 1; sp(&c->body, "      r%d = ok ? *(device uint *)(gmem + ga + %du) : 0u;\n", d + k, k * 4); }
             }
         } else {
+            char operand[16];
             if (size == 0 || size == 1) sp(&c->body, "      if (ok) gmem[ga] = uchar(%s);\n", R(d));
             else if (size == 2 || size == 3) sp(&c->body, "      if (ok) *(device ushort *)(gmem + ga) = ushort(%s);\n", R(d));
             else
                 for (int k = 0; k < nw; k++)
-                    sp(&c->body, "      if (ok) *(device uint *)(gmem + ga + %du) = %s;\n", k * 4, R(d == RZ ? RZ : d + k));
+                    sp(&c->body, "      if (ok) *(device uint *)(gmem + ga + %du) = %s;\n",
+                       k * 4, reg(c, d + k < RZ ? d + k : RZ, operand));
         }
         sp(&c->body, "    }\n");
     } else if (emit_half(c, w)) {
@@ -2115,8 +2127,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 sp(&c->body, "      uint sh = (la & 3u) * 8u; uint i = (la >> 2) & %du; lmem[i] = (lmem[i] & ~(0x%xu << sh)) | ((%s & 0x%xu) << sh);\n",
                    LMEM_WORDS - 1, m, R(d), m);
             } else {
+                char operand[16];
                 for (int k = 0; k < nw; k++)
-                    sp(&c->body, "      lmem[((la >> 2) + %du) & %du] = %s;\n", k, LMEM_WORDS - 1, R(d == RZ ? RZ : d + k));
+                    sp(&c->body, "      lmem[((la >> 2) + %du) & %du] = %s;\n",
+                       k, LMEM_WORDS - 1, reg(c, d + k < RZ ? d + k : RZ, operand));
             }
         }
         sp(&c->body, "    }\n");
