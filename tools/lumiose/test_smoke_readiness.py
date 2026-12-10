@@ -24,6 +24,12 @@ class SmokeReadinessTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'crash'):
             smoke_version(GATE + VERSION + TITLE + '[crash] stopped\n')
 
+    def test_windows_migration_requires_platform_three(self):
+        with self.assertRaisesRegex(RuntimeError, 'not the recomp version'):
+            smoke_version(GATE + VERSION + TITLE, expected_platform=3)
+        recomp = VERSION.replace('platform 2', 'platform 3')
+        self.assertEqual(smoke_version(GATE + recomp + TITLE, expected_platform=3), [1, 4, 0, 0])
+
 
 if __name__ == '__main__':
     unittest.main()

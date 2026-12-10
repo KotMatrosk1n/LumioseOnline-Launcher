@@ -10,7 +10,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('lumiose_launcher_app', Path(__file__).with_name('launcher_app.py'))
 entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)
-from selfupdate import Result  # noqa: E402
+from selfupdate import Result, WindowsRecompOffer  # noqa: E402
 
 
 class EntryTests(unittest.TestCase):
@@ -224,6 +224,47 @@ class EntryTests(unittest.TestCase):
                 self.assertEqual(json.loads((root / 'lumiose/config.json').read_text())['server'], '127.0.0.1:9')
             finally:
                 os.chdir(cwd)
+
+    def test_first_setup_prepares_recomp_or_falls_back_to_bundle(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / 'lumiose').mkdir()
+                offer = WindowsRecompOffer(root / 'windows-recomp.subsdk9', 0x01050911, 'b' * 64)
+                release = Result(online=True, windows_recomp=offer)
+                calls = []
+
+                def run(command, **kwargs):
+                    if kwargs.get('env', {}).get('LUMIOSE_FIRST_SETUP'):
+                        (root / 'extracted').mkdir()
+                        (root / 'extracted' / (entry.GAME_LIBRARY + '.id')).write_text('game-id')
+                        Path(kwargs['env']['LUMIOSE_SETUP_DONE']).touch()
+                    else:
+                        calls.append(command[2:])
+                        if fail and '--recomp-release' in command:
+                            return entry.subprocess.CompletedProcess(command, 1)
+                        (root / 'lumiose/config.json').write_text('{}')
+                        (root / 'lumiose/update-state.json').write_text('{}')
+                    return entry.subprocess.CompletedProcess(command, 0)
+
+                cwd = os.getcwd()
+                try:
+                    with (
+                        patch.object(entry, 'ROOT', root),
+                        patch.object(entry.selfupdate, 'run', return_value=release),
+                        patch.object(entry.subprocess, 'run', side_effect=run),
+                        patch.object(entry, 'launch') as launch,
+                    ):
+                        entry.main()
+                    expected = ['--candidate', str(offer.path), '--recomp-release', str(offer.version_code), offer.sha256]
+                    self.assertEqual(calls[0][-len(expected):], expected)
+                    self.assertEqual(len(calls), 2 if fail else 1)
+                    if fail:
+                        self.assertNotIn('--candidate', calls[1])
+                    launch.assert_called_once()
+                    self.assertNotIn('windows_recomp', launch.call_args.kwargs)
+                finally:
+                    os.chdir(cwd)
 
 if __name__ == '__main__':
     unittest.main()
