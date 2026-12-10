@@ -16,7 +16,7 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[2]
 GAME_CODE_REVISION = 'launcher-title-offset-null-guard-v1'
-LAUNCHER_VERSION = 'v0.1.38.5'
+LAUNCHER_VERSION = 'v0.1.38.6'
 # The relay used when no release has been read yet; an address in a verified release replaces it.
 DEFAULT_SERVER = '135.148.167.226:27777'
 sys.path[:0] = [str(ROOT / 'python-deps'), str(ROOT / 'tools' / 'lumiose')]
