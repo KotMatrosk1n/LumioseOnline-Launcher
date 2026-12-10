@@ -87,6 +87,92 @@ class EntryTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_game_library_refresh_and_reuse_across_mod_versions(self):
+        expected = '64323254ecdedc4d-B1F12FD919EAE86A'
+        for build in (15, 16, 17):
+            with self.subTest(build=build), tempfile.TemporaryDirectory() as temp, patch.dict(os.environ):
+                root = Path(temp)
+                mod = root / 'lumiose'
+                mod.mkdir()
+                game = root / 'extracted'
+                (game / 'exefs').mkdir(parents=True)
+                (game / 'exefs/main').touch()
+                (game / entry.GAME_LIBRARY).touch()
+                stamp = game / (entry.GAME_LIBRARY + '.id')
+                stamp.write_text('ba766390fd58cbba-B1F12FD919EAE86A', encoding='ascii')
+                config = mod / 'config.json'
+                config.write_text(json.dumps({'server': '127.0.0.1:1'}), encoding='utf-8')
+                state = mod / 'update-state.json'
+                installed = json.dumps({'version': [1, 5, 9, build]})
+                state.write_text(installed, encoding='utf-8')
+                (mod / 'launcher-code-revision.txt').write_text(entry.GAME_CODE_REVISION, encoding='utf-8')
+                (root / entry.EXECUTABLE).write_bytes(entry.GAME_LIBRARY_QUERY.encode('ascii') + b'\0')
+                setups = []
+
+                def run(command, **kwargs):
+                    if command[1] == entry.GAME_LIBRARY_QUERY:
+                        return entry.subprocess.CompletedProcess(command, 0, stdout=(expected + '\n').encode())
+                    self.assertEqual(kwargs['env']['LUMIOSE_FIRST_SETUP'], '1')
+                    setups.append(command)
+                    stamp.write_text(expected, encoding='ascii')
+                    (root / kwargs['env']['LUMIOSE_SETUP_DONE']).touch()
+                    return entry.subprocess.CompletedProcess(command, 0)
+
+                cwd = os.getcwd()
+                try:
+                    with patch.object(entry, 'ROOT', root), patch.object(entry, 'WINDOWS', True), \
+                         patch.object(entry.selfupdate, 'run', return_value=Result()), \
+                         patch.object(entry.subprocess, 'run', side_effect=run), patch.object(entry, 'launch') as launch:
+                        entry.main()
+                        entry.main()
+                    self.assertEqual(len(setups), 1)
+                    self.assertEqual(launch.call_count, 2)
+                    self.assertEqual(state.read_text(encoding='utf-8'), installed)
+                    self.assertIn(f'Checking active Lumiose 1.5.9 build {build}',
+                                  (root / 'logs/lumiose-launch.log').read_text(encoding='utf-8'))
+                finally:
+                    os.chdir(cwd)
+
+    def test_setup_detects_a_mismatched_library_after_completion(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ):
+            root = Path(temp)
+            mod = root / 'lumiose'
+            mod.mkdir()
+            game = root / 'extracted'
+            (game / 'exefs').mkdir(parents=True)
+            (game / 'exefs/main').touch()
+            (game / entry.GAME_LIBRARY).touch()
+            (game / (entry.GAME_LIBRARY + '.id')).write_text('old-id', encoding='ascii')
+            (mod / 'update-state.json').write_text('{}', encoding='utf-8')
+            (mod / 'launcher-code-revision.txt').write_text(entry.GAME_CODE_REVISION, encoding='utf-8')
+            (root / entry.EXECUTABLE).write_bytes(entry.GAME_LIBRARY_QUERY.encode('ascii') + b'\0')
+
+            def run(command, **kwargs):
+                if command[1] == entry.GAME_LIBRARY_QUERY:
+                    return entry.subprocess.CompletedProcess(command, 0, stdout=b'64323254ecdedc4d-B1F12FD919EAE86A\n')
+                (root / kwargs['env']['LUMIOSE_SETUP_DONE']).touch()
+                return entry.subprocess.CompletedProcess(command, 0)
+
+            cwd = os.getcwd()
+            try:
+                with patch.object(entry, 'ROOT', root), patch.object(entry, 'WINDOWS', True), \
+                     patch.object(entry.selfupdate, 'run', return_value=Result()), \
+                     patch.object(entry.subprocess, 'run', side_effect=run), patch.object(entry, 'launch') as launch:
+                    with self.assertRaisesRegex(RuntimeError, 'required game library'):
+                        entry.main()
+                    launch.assert_not_called()
+            finally:
+                os.chdir(cwd)
+
+    def test_older_native_executable_does_not_receive_a_query(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / entry.EXECUTABLE).write_bytes(b'older Windows Launcher')
+            with patch.object(entry, 'ROOT', root), patch.object(entry, 'WINDOWS', True), \
+                 patch.object(entry.subprocess, 'run') as run:
+                self.assertIsNone(entry.expected_game_library_id())
+                run.assert_not_called()
+
     def test_native_updates_follow_the_release_channel(self):
         cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ):

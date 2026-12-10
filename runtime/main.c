@@ -324,6 +324,8 @@ static void lumiose_linux_entry(void) {
 #endif
 
 #ifdef _WIN32
+int gamelib_print_expected_id(const char *game_dir);
+
 // An update from an older launcher restarts lasrecomp.exe directly. In a Lumiose package, return through the entry
 // point so it can rebuild and re-prepare the mod before Play. Normal launches from entry already carry its marker.
 static void lumiose_windows_entry(void) {
@@ -362,6 +364,9 @@ int main(int argc, char **argv) {
     lumiose_linux_entry();
 #endif
 #ifdef _WIN32
+    // [Matroskin] The Python launcher finds this option in the executable before invoking the headless check.
+    static const char id_option[] __attribute__((used)) = "--lumiose-game-library-id";
+    if (argc == 2 && !strcmp(argv[1], id_option)) return gamelib_print_expected_id("extracted");
     lumiose_windows_entry();
 #endif
     plat_init();
